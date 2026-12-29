@@ -7,7 +7,7 @@ const { execFileSync } = require("node:child_process");
 const read = (n) => fs.readFileSync(path.join(__dirname, "..", "extension", n), "utf-8");
 const sample = execFileSync(process.env.PYTHON || "python3", [path.join(__dirname, "fixtures.py")]);
 // One isolated content-script context per navigation. Time advances without real sleeps.
-function harness() {
+function harness(multiple = false) {
   const db = {},
     els = {},
     seen = [],
@@ -18,10 +18,11 @@ function harness() {
       "View Activity",
       "导入成功",
     ];
+  const batches = [];
   let clock = 0,
     listener;
   function createTab() {
-    const box = { files: [], accept: ".fit,.gpx,.tcx", dispatchEvent() {} },
+    const box = { multiple, files: [], accept: ".fit,.gpx,.tcx", dispatchEvent() {} },
       body = { innerText: "导入数据" };
     const btn = {
       innerText: "导入数据",
@@ -35,8 +36,13 @@ function harness() {
         return false;
       },
       click() {
-        seen.push(box.files[0].name);
-        body.innerText += "\n" + (seq.shift() || "成功导入");
+        const files = Array.from(box.files, (f) => f.name);
+        batches.push(files);
+        seen.push(...files);
+        const result = files
+          .map((n) => (files.length > 1 ? n + " " : "") + (seq.shift() || "成功导入"))
+          .join("\n");
+        body.innerText += "\n" + result;
       },
     };
     const context = {
@@ -127,6 +133,12 @@ function harness() {
         }),
     },
     assert,
+    makeRecords: (n) =>
+      Array.from(
+        { length: n },
+        (_, i) =>
+          new File(['<gpx version="1.1">' + i + "</gpx>"], String(i).padStart(5, "0") + ".gpx"),
+      ),
     sample: new File([sample], "sample.zip"),
     seen,
     db,
@@ -135,7 +147,14 @@ function harness() {
 
   vm.createContext(context);
   vm.runInContext(["common.js", "zip.js", "panel.js"].map(read).join("\n"), context);
-  return { seq, seen, db, run: (code) => vm.runInContext(code, context), now: () => clock };
+  return {
+    seq,
+    seen,
+    batches,
+    db,
+    run: (code) => vm.runInContext(code, context),
+    now: () => clock,
+  };
 }
 test("manifest and UI use local, packaged resources", () => {
   const m = JSON.parse(read("manifest.json"));
@@ -220,4 +239,70 @@ test("recognizes Chinese and English import results", () => {
   ]) {
     assert.equal(run("classify(" + JSON.stringify(s) + ")"), expected);
   }
+});
+
+async function runQueue(count, capacity = 10, multiple = true, results = []) {
+  const h = harness(multiple);
+  h.seq.splice(0, h.seq.length, ...results);
+  await h.run("scan(makeRecords(" + count + "))");
+  await h.run('$("open").onclick()');
+  h.run('$("batch").value="' + capacity + '"');
+  await h.run("processBatch(false)");
+  return h;
+}
+test("100 records need 10 submissions at the default batch size", async () => {
+  const h = await runQueue(100);
+  assert.equal(h.batches.length, 10);
+  assert.equal(new Set(h.seen).size, 100);
+  assert.equal(h.run("rows.every(x=>x.s==='ok')"), true);
+  assert.equal((await runQueue(100, 25)).batches.length, 4);
+  assert.equal((await runQueue(100, 50)).batches.length, 2);
+  assert.equal((await runQueue(100, 1)).batches.length, 100);
+});
+test("multi-select unavailable: use one file at a time", async () => {
+  const h = await runQueue(5, 10, false);
+  assert.deepEqual(
+    h.batches.map((x) => x.length),
+    [1, 1, 1, 1, 1],
+  );
+});
+test("mixed results retry only the explicitly failed item", async () => {
+  const h = await runQueue(4, 10, true, [
+    "成功导入",
+    "上传失败",
+    "This file has already been uploaded",
+    "不支持",
+    "View Activity",
+  ]);
+  assert.deepEqual(
+    h.batches.map((x) => x.length),
+    [4, 1],
+  );
+  assert.equal(h.batches[1][0], "00001.gpx");
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,dup,rejected");
+  await h.run("scan(makeRecords(4))");
+  await h.run("processBatch(false)");
+  assert.equal(h.seen.length, 5);
+});
+test("generic completion cannot mark an unidentified item as successful", async () => {
+  const h = await runQueue(3, 10, true, ["导入成功", "Import Complete", "查看活动"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,done,ok");
+  assert.equal(h.seen.length, 3);
+});
+test("partial ambiguity keeps confirmed successes and pauses for review", async () => {
+  const h = await runQueue(3, 10, true, ["导入成功", "未知错误", "上传失败"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,review,retry");
+  assert.equal(h.batches.length, 1);
+  await h.run("processBatch(false)");
+  assert.equal(h.batches[1][0], "00002.gpx");
+  assert.equal(h.seen.length, 4);
+});
+test("batch boundaries protect filename mapping and limit memory", () => {
+  const { run } = harness();
+  const count = (source) => run("nextGroup(" + JSON.stringify(source) + ",0,10).length");
+  const a = { name: "1.fit", kind: "activity", size: 10485760 };
+  assert.equal(count([a, { ...a, name: "2.fit" }]), 1);
+  assert.equal(count([a, { ...a, name: "11.fit", size: 1 }]), 1);
+  assert.equal(count([a, { ...a, name: "2.fit", kind: "wellness", size: 1 }]), 1);
+  assert.equal(count([a, { ...a, name: "2.fit", size: 1 }]), 2);
 });

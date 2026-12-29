@@ -24,7 +24,8 @@ function info(t) {
 }
 function controls(b) {
   busy = b;
-  for (const id of ["open", "kind", "profile", "pick", "dir", "review"]) $(id).disabled = b;
+  for (const id of ["open", "kind", "profile", "pick", "dir", "review", "batch"])
+    $(id).disabled = b;
   for (const id of ["test", "start", "save"]) $(id).disabled = b || !rows.length;
   $("stop").disabled = !b;
   $("save").disabled = b || !(rows.length + skips.length);
@@ -108,6 +109,7 @@ async function scan(files) {
       name,
       path: f.path,
       load: f.load,
+      size: f.blob.size,
       id: key + "." + hash,
       hash,
       kind,
@@ -180,11 +182,6 @@ async function restoreProgress() {
     }
   }
 }
-async function put(row, s, why = "", due = 0) {
-  const data = { s, why, due };
-  await storage.set({ [row.id]: data });
-  Object.assign(row, data);
-}
 const message = (m) => chrome.tabs.sendMessage(tab, m, { frameId: 0 });
 async function prepare() {
   if (tab === null) throw Error("请先点击「打开佳明导入页」，核对账号后再继续。");
@@ -198,15 +195,17 @@ async function prepare() {
     const x = await message({ op: "check" }).catch(() => null);
     if (x?.ready && x.nonce !== old) {
       old = x.nonce;
-      return old;
+      if (x.protocol !== 2) throw Error("扩展已更新，请重新打开佳明导入页");
+      return x;
     }
-    await sleep(600);
+    await sleep(300);
   }
   if (!stop)
     throw Error("尚未找到导入框。请检查登录、扩展站点权限及页面弹窗，再点击「打开佳明导入页」。");
 }
 function asBase64(buffer) {
   const a = new Uint8Array(buffer);
+  if (a.toBase64) return a.toBase64();
   let s = "";
   for (let i = 0; i < a.length; i += 16384) s += String.fromCharCode(...a.subarray(i, i + 16384));
   return btoa(s);
@@ -217,58 +216,97 @@ async function waitUntil(end) {
     await sleep(Math.min(1000, end - Date.now()));
   }
 }
-async function sendOne(row) {
-  for (let i = 0; i <= 3; i++) {
-    if (stop) return "stop";
-    await waitUntil(row.due);
-    if (stop) return "stop";
-    const nonce = await prepare();
-    if (stop) return "stop";
-    const blob = await row.load(),
-      chunkSize = 3145728;
-    if ((await fingerprint(blob)) !== row.hash) throw Error("所选文件发生了变化，请重新扫描");
-    for (let pos = 0; pos < blob.size; pos += chunkSize) {
-      if (stop) return "stop";
-      const bytes = asBase64(await blob.slice(pos, pos + chunkSize).arrayBuffer());
-      if (!(await message({ op: "chunk", nonce, bytes, index: pos / chunkSize })))
-        throw Error("请重新打开导入页");
-    }
-    if (stop) return "stop";
-    // Persist before handing off. A crash must not turn a possible upload into a new item.
-    const before = { s: row.s, why: row.why, due: row.due };
-    await put(row, "sending", "页面中断，请先到官网核对");
-    const r = await message({
-      op: "send",
-      nonce,
-      name: row.name,
-      kind: row.kind,
-      hash: row.hash,
-    }).catch(() => ({ s: "review", why: "页面断开，提交结果未知" }));
+// Avoid large message payloads and any ambiguity when the site reports results by name.
+function nextGroup(queue, start, capacity) {
+  const group = [];
+  let total = 0;
+  for (let i = start; i < queue.length && group.length < capacity; i++) {
+    const r = queue[i];
     if (
-      !r ||
-      !["pause", "retry", "limit", "ok", "dup", "review", "rejected", "done"].includes(r.s)
-    ) {
-      await put(row, "review", "未识别网站结果");
-      return "review";
+      group.length &&
+      (r.kind !== group[0].kind ||
+        total + r.size > 16 * 1024 ** 2 ||
+        r.s === "retry" ||
+        r.due > Date.now() ||
+        group.some(
+          (x) =>
+            x.name.toLowerCase().includes(r.name.toLowerCase()) ||
+            r.name.toLowerCase().includes(x.name.toLowerCase()),
+        ))
+    )
+      break;
+    group.push(r);
+    total += r.size;
+    if (r.s === "retry") break;
+  }
+  return group;
+}
+async function saveGroup(group, states) {
+  const changes = Object.fromEntries(group.map((row, i) => [row.id, states[i]]));
+  await storage.set(changes);
+  group.forEach((row, i) => Object.assign(row, states[i]));
+}
+async function stageFile(row, slot, nonce) {
+  const blob = await row.load(),
+    chunkSize = 3 * 1024 * 1024;
+  if ((await fingerprint(blob)) !== row.hash) throw Error("所选文件发生变化，请重新扫描");
+  for (let pos = 0; pos < blob.size; pos += chunkSize) {
+    if (stop) return;
+    const bytes = asBase64(await blob.slice(pos, pos + chunkSize).arrayBuffer());
+    if (!(await message({ op: "chunk", nonce, slot, bytes, index: pos / chunkSize })))
+      throw Error("传输中断，请重新打开导入页");
+  }
+}
+// A batch is a single page submission. Persist every member before it can leave the extension.
+async function submitGroup(group, nonce, attempt) {
+  for (let i = 0; i < group.length && !stop; i++) await stageFile(group[i], i, nonce);
+  if (stop) return;
+  const previous = group.map(({ s, why, due }) => ({ s, why, due }));
+  await saveGroup(
+    group,
+    group.map(() => ({ s: "sending", why: "提交中断时请到官网核对", due: 0 })),
+  );
+  const files = group.map(({ name, kind, hash }) => ({ name, kind, hash }));
+  const reply = await message({ op: "send", nonce, files }).catch(() => null);
+  if (reply?.aborted) {
+    await saveGroup(group, previous);
+    throw Error(reply.aborted);
+  }
+  const uncertain = () => ({ s: "review", why: "提交结果未知，请在导入页核对", due: 0 });
+  const results = group.map((row, i) => {
+    const item = reply?.results?.[i];
+    if (!item || item.hash !== row.hash) return uncertain();
+    const { s, why } = item;
+    if (s === "retry" || s === "limit") {
+      const seconds = (s === "limit" ? [60, 120, 300, 600] : [10, 30, 90, 180])[attempt];
+      return {
+        s: "retry",
+        why: s === "limit" ? "网站限流" : "网页报告失败",
+        due: Date.now() + 1000 * seconds,
+      };
     }
-    if (r.s === "pause") {
-      await put(row, r.submitted ? "review" : before.s, r.why, before.due);
-      throw Error(r.why + "。任务已暂停。");
+    return ["ok", "dup", "rejected", "review", "done"].includes(s)
+      ? { s, why: why || "", due: 0 }
+      : uncertain();
+  });
+  await saveGroup(group, results);
+  if (reply?.pause) throw Error(reply.pause);
+}
+async function sendGroup(group, nonce) {
+  await submitGroup(group, nonce, 0);
+  if (stop || group.some((r) => r.s === "review")) return;
+  // Never replay an entire batch. Only files with explicit temporary failures are retried.
+  for (const row of group) {
+    for (let i = 1; row.s === "retry" && i <= 3 && !stop; i++) {
+      note(row.name + "　" + row.why + "，准备重试 " + i + "/3");
+      await waitUntil(Math.max(...group.map((r) => r.due)));
+      if (stop) return;
+      const ready = await prepare();
+      if (stop) return;
+      await submitGroup([row], ready.nonce, i);
+      if (row.s === "review") return;
     }
-    if (r.s === "limit" || r.s === "retry") {
-      const seconds = (r.s === "limit" ? [60, 120, 300, 600] : [10, 30, 90, 180])[i];
-      await put(
-        row,
-        "retry",
-        r.s === "limit" ? "网站限流" : "网页报告失败",
-        Date.now() + seconds * 1000,
-      );
-      if (i === 3) return "retry";
-      note(row.name + "　" + row.why + "，" + seconds + " 秒后重试 " + (i + 1) + "/3");
-      continue;
-    }
-    await put(row, r.s, r.why || "");
-    return r.s;
+    if (row.s === "retry" && row.why === "网站限流") return;
   }
 }
 async function processBatch(one) {
@@ -308,26 +346,41 @@ async function processBatch(one) {
         return;
       $("progress").max = q.length;
       $("progress").value = 0;
+      const requested = one || review ? 1 : Number($("batch").value);
+      let capacity = [1, 5, 10, 25, 50].includes(requested) ? requested : 1;
       let fails = 0;
-      for (let i = 0; i < q.length && !stop; i++) {
-        const row = q[i];
-        info(i + 1 + " / " + q.length + "　" + row.name);
-        const s = await sendOne(row);
-        if (s === "stop") break;
-        note(row.name + "　" + titles[s] + " " + row.why);
-        if (i % 25 === 0) summary();
-        $("progress").value = i + 1;
-        fails = s === "retry" ? fails + 1 : 0;
-        if (s === "review" || row.why === "网站限流" || fails >= 3) {
-          info(
-            "已暂停。" +
-              (s === "review"
-                ? "请在导入页核对最后一项，继续时默认跳过它。"
-                : "连续失败或持续限流，请稍后再继续。"),
-          );
+      for (let i = 0; i < q.length && !stop; ) {
+        await waitUntil(q[i].due);
+        if (stop) break;
+        const ready = await prepare();
+        if (stop) break;
+        if (!ready.multiple && capacity > 1) {
+          capacity = 1;
+          note("网页当前未启用多选，本轮改用单文件模式");
+        }
+        const group = nextGroup(q, i, capacity);
+        const end = i + group.length;
+        info(
+          i + 1 + (group.length > 1 ? "–" + end : "") + " / " + q.length + "　" + describe(group),
+        );
+        await sendGroup(group, ready.nonce);
+        if (stop && group.some((r) => r.s === "new")) break;
+        for (const row of group) {
+          note(row.name + "　" + titles[row.s] + " " + row.why);
+          fails = row.s === "retry" ? fails + 1 : 0;
+        }
+        i = end;
+        if (i === group.length || i % 25 < group.length) summary();
+        $("progress").value = i;
+        if (group.some((r) => r.s === "review")) {
+          info("结果不明确，已暂停。请核对官网和 CSV，继续时默认跳过待核对项。");
           return;
         }
-        if (i + 1 < q.length && !stop) await sleep(4000);
+        if (group.some((r) => r.why === "网站限流") || fails >= 3) {
+          info("连续失败或持续限流，已暂停。请稍后再继续。");
+          return;
+        }
+        if (i < q.length && !stop) await sleep(1000);
       }
       info(stop ? "已暂停，进度已保存。" : "本轮处理结束。请在佳明网页核对结果。");
     } catch (e) {

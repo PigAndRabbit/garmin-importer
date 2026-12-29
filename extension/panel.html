@@ -41,6 +41,17 @@
       </section>
       <section>
         <h2>2　控制导入</h2>
+        <label
+          >每批最多
+          <select id="batch">
+            <option value="1">1 个（兼容模式）</option>
+            <option value="5">5 个</option>
+            <option value="10" selected>10 个（推荐）</option>
+            <option value="25">25 个</option>
+            <option value="50">50 个</option>
+          </select>
+        </label>
+        <p>只开一个导入页。网页不支持多选时自动逐个提交，重试只发送明确失败的文件。</p>
         <div class="row">
           <button id="test" class="primary" disabled>先试 1 个</button
           ><button id="start" disabled>批量导入 / 续传</button

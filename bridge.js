@@ -49,7 +49,7 @@ const lines = () =>
     .map((s) => s.trim())
     .filter(Boolean);
 // Accept a result only if the corresponding filename is isolated in a line or DOM row.
-// A page-wide message never turns every file into a success or causes a blind retry.
+// A page-wide message never turns every file into a success or a duplicate.
 function rowResults(names, delta) {
   const found = new Map();
   function inspect(text) {
@@ -150,7 +150,12 @@ async function submit(msg) {
     if (!clicked) {
       if (status === "rejected" || status === "limit" || status === "retry") {
         if (files.length === 1) return mapped(files, [status]);
-        return { aborted: "网页在提交前报告异常，请检查文件或切换单文件模式" };
+        // A file can fail validation before the import button becomes available.
+        // Keep per-file results and split the unresolved batch on the next pass.
+        return {
+          ...mapped(files, rowResults(names, delta), "提交前网页报错"),
+          limited: status === "limit",
+        };
       }
       const b = findButton();
       if (b && Date.now() - start >= 400) {
@@ -165,6 +170,7 @@ async function submit(msg) {
       last = delta;
       states = files.length === 1 ? [status] : rowResults(names, delta);
     }
+    const limited = status === "limit" || states.includes("limit");
     const complete = /import complete|导入完成|匯入完成/i.test(text);
     const signature = JSON.stringify([states, complete, delta]);
     if (signature !== seen) {
@@ -172,24 +178,25 @@ async function submit(msg) {
       since = Date.now();
     }
     if (Date.now() - since < 750) continue;
-    if (states.every(Boolean)) return mapped(files, states, "网页提示含义不明确");
+    if (states.every(Boolean))
+      return { ...mapped(files, states, "网页提示含义不明确"), limited };
+    if (limited && Date.now() - since > 3000)
+      return { ...mapped(files, states, "网站限流，未确认文件结果"), limited };
     if (
       complete &&
       Date.now() - clickedAt > 2200 &&
       !/uploading|importing|正在上传|正在导入|上傳中|匯入中/i.test(text)
     ) {
       const clean = (!status || status === "ok") && !/error|failed|错误|失败|錯誤|失敗/i.test(text);
-      return mapped(
-        files,
-        states.map((x) => x || (clean ? "done" : "review")),
-        "部分文件结果不明确，请逐一核对",
-      );
-    }
-    if (status === "limit" && Date.now() - since > 3000)
       return {
-        ...mapped(files, states, "整批限流，无法确定具体文件"),
-        pause: "网站限流，请稍后核对该批记录",
+        ...mapped(
+          files,
+          states.map((x) => x || (clean ? "done" : "review")),
+          "网页未确认单个文件的结果",
+        ),
+        limited,
       };
+    }
   }
   return mapped(files, states, "提交超时，请核对该批结果");
 }
@@ -197,7 +204,7 @@ chrome.runtime.onMessage.addListener((msg, from, reply) => {
   if (from.id !== chrome.runtime.id || from.url !== chrome.runtime.getURL("panel.html")) return;
   if (msg.op === "check") {
     const box = findBox();
-    reply({ nonce, protocol: 2, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
+    reply({ nonce, protocol: 3, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
     return;
   }
   if (msg.op === "chunk") {

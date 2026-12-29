@@ -5,6 +5,8 @@ const titles = {
   ok: "成功",
   dup: "已存在",
   retry: "等待重试",
+  failed: "重试失败",
+  unknown: "重试后仍未确认",
   review: "待核对",
   rejected: "被拒绝",
   sending: "待核对（意外中断）",
@@ -54,13 +56,14 @@ function kindOf(b) {
 }
 function classify(t) {
   if (
-    /verification required|please sign in|log in again|verify you are human|consent required|wellness device is not active|验证码|重新登[录入]|請重新登入|发生意外错误|unexpected error|access denied|没有权限|未激活/i.test(
+    /verification required|please sign in|log in again|verify you are human|consent required|wellness device is not active|验证码|重新登[录入]|請重新登入|access denied|没有权限|未激活/i.test(
       t,
     )
   )
     return "pause";
+  if (/too many requests|rate limit|请求过于频繁|请求过多|過於頻繁/i.test(t)) return "limit";
   if (
-    /already (?:been )?(?:uploaded|imported|exists)|duplicate (file|activity|upload)|(?:文件|活動|檔案|活动).{0,12}已.{0,5}(上传|导入|上傳|匯入|存在)|已(?:經|经)?(?:上传过|上傳過|导入过|匯入過)|重复活动|重複活動/i.test(
+    /(?:^|\n)\s*已存在[。！!]?\s*(?:$|\n)|already (?:been )?(?:uploaded|imported|exists)|duplicate (file|activity|upload)|(?:文件|活動|檔案|活动).{0,12}已.{0,5}(上传|导入|上傳|匯入|存在)|已(?:經|经)?(?:上传过|上傳過|导入过|匯入過)|重复活动|重複活動/i.test(
       t,
     )
   )
@@ -71,7 +74,6 @@ function classify(t) {
     )
   )
     return "rejected";
-  if (/too many requests|rate limit|请求过于频繁|请求过多|過於頻繁/i.test(t)) return "limit";
   if (
     /error occurred with your upload|error (uploading|importing)|upload failed|import failed|failed to (upload|import)|please try again|上传失败|导入失败|匯入失敗|上傳失敗|请重试|請重試|上传.{0,10}错误|导入.{0,10}错误/i.test(
       t,
@@ -86,11 +88,6 @@ function classify(t) {
   )
     return "ok";
   return "";
-}
-function canSend(s, review) {
-  return review
-    ? ["review", "rejected", "sending", "done"].includes(s)
-    : ["new", "retry"].includes(s);
 }
 async function fingerprint(file) {
   let x = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());

@@ -51,22 +51,27 @@
             <option value="50">50 个</option>
           </select>
         </label>
-        <p>只开一个导入页。网页不支持多选时自动逐个提交，重试只发送明确失败的文件。</p>
+        <p>请确认当前佳明账号。点击即提交，首轮结束后逐个重试未成功的文件，最多重试 3 次。结果不明确时重发可能产生重复记录。</p>
         <div class="row">
-          <button id="test" class="primary" disabled>先试 1 个</button
-          ><button id="start" disabled>批量导入 / 续传</button
-          ><button id="stop" disabled>暂停</button><button id="save" disabled>导出 CSV</button>
+          <button id="start" class="primary" disabled>一键导入 / 续传</button>
+          <button id="test" disabled>先试 1 个</button>
+          <button id="stop" disabled>暂停</button>
+          <button id="save" disabled>导出全部 CSV</button>
         </div>
-        <label class="check"
-          ><input type="checkbox" id="review" /> 仅重发已人工核实缺失的待核对 /
-          被拒绝项（请先单独选中这些文件）</label
-        >
         <progress aria-label="当前进度" id="progress" value="0" max="1"></progress>
         <div id="state" role="status">等待选择</div>
+        <div class="row" id="exports">
+          <button id="export" disabled>导出失败文件夹（0）</button>
+          <span>选择保存位置，自动新建文件夹并写入原文件和清单。</span>
+        </div>
+        <details id="failures" hidden>
+          <summary id="failedcount"></summary>
+          <pre id="failedlist"></pre>
+        </details>
         <pre id="log"></pre>
       </section>
       <footer>
-        请只选择你打算导入的佳明数据。文件经佳明网页提交。助手只保存文件指纹与状态，不保存账号密码。导出的
+        请只选择你打算导入的佳明数据。文件经佳明网页提交。助手只保存本地进度，不保存账号密码。导出的
         CSV 含文件路径，请妥善保存。
       </footer>
     </main>

@@ -122,7 +122,7 @@ function harness(multiple = false) {
     },
     chrome,
     navigator: { locks: { request: (n, o, f) => f(true) } },
-    confirm: () => true,
+    confirm: () => assert.fail("unexpected confirmation dialog"),
     document: {
       getElementById: (id) =>
         (els[id] ??= {
@@ -154,6 +154,7 @@ function harness(multiple = false) {
     db,
     run: (code) => vm.runInContext(code, context),
     now: () => clock,
+    setPicker: (picker) => { context.showDirectoryPicker = picker; },
   };
 }
 test("manifest and UI use local, packaged resources", () => {
@@ -187,43 +188,36 @@ test("sends in chunks, retries temporary failures and skips finished items on re
   await run("scan([sample])");
   await run('$("open").onclick()');
   await run("processBatch(true)");
-  assert.equal(seen.length, 2);
-  assert.equal(run("rows[0].s"), "done");
+  assert.deepEqual(seen, ["0.fit", "0.fit", "0.fit"]);
+  assert.equal(run("rows[0].s"), "dup");
   await run("processBatch(false)");
-  assert.equal(seen.length, 13);
-  assert.deepEqual(seen.slice(0, 5), ["0.fit", "0.fit", "1.fit", "2.fit", "big.fit"]);
-  assert.equal(run("rows[1].s"), "dup");
-  assert.equal(run("rows[2].s"), "ok");
+  assert.equal(seen.length, 14);
+  assert.deepEqual(seen.slice(3, 6), ["1.fit", "2.fit", "big.fit"]);
+  assert.equal(run("rows[1].s"), "ok");
   await run("scan([sample])");
   await run("processBatch(false)");
-  assert.equal(seen.length, 13);
+  assert.equal(seen.length, 14);
   await run('$("profile").value="second";scan([sample])');
   assert.equal(run("rows[0].s"), "new");
 });
-test("rate limits back off and stop after three retries", async () => {
-  const { run, seq, seen, now } = harness();
-  seq.splice(0, seq.length, ...Array(4).fill("Too many requests"));
-  await run("scan([sample])");
-  await run('$("open").onclick()');
-  await run("processBatch(false)");
-  assert.equal(seen.length, 4);
-  assert.ok(now() >= 480000);
-  assert.equal(run("rows[0].s"), "retry");
-  assert.equal(run("rows[1].s"), "new");
+test("rate limits back off, stop at three retries and persist the cooldown", async () => {
+  const h = await runQueue(1, 1, false, Array(4).fill("Too many requests"));
+  assert.equal(h.seen.length, 4);
+  assert.ok(h.now() >= 480000);
+  assert.equal(h.run("rows[0].s"), "failed");
+  const then = h.now();
+  await h.run("scan(makeRecords(2))");
+  await h.run("processBatch(false)");
+  assert.equal(h.seen[4], "00001.gpx");
+  assert.ok(h.now() - then >= 600000);
 });
-test("login error after clicking and unknown result never trigger automatic replay", async () => {
-  const { run, seq, seen } = harness();
-  seq.splice(0, seq.length, "发生意外错误", "未知错误");
-  await run("scan([sample])");
-  await run('$("open").onclick()');
-  await run("processBatch(false)");
-  assert.equal(run("rows[0].s"), "review");
-  await run("scan([sample])");
-  await run("processBatch(false)");
-  assert.deepEqual(seen, ["0.fit", "1.fit"]);
-  assert.equal(run("rows[1].s"), "review");
-  for (const s of ["sending", "rejected", "review", "done", "dup", "ok"])
-    assert.equal(run('canSend("' + s + '",false)'), false);
+test("an actual sign-in prompt pauses the queue and preserves progress", async () => {
+  const h = await runQueue(2, 1, false, ["请重新登录"]);
+  assert.equal(h.run("rows.map(x=>x.s).join()"), "retry,new");
+  assert.equal(h.seen.length, 1);
+  await h.run("scan(makeRecords(2))");
+  await h.run("processBatch(false)");
+  assert.deepEqual(h.seen, ["00000.gpx", "00001.gpx", "00000.gpx"]);
 });
 test("recognizes Chinese and English import results", () => {
   const { run } = harness();
@@ -231,6 +225,7 @@ test("recognizes Chinese and English import results", () => {
     ["上传时发生错误，请重试", "retry"],
     ["不支持此文件", "rejected"],
     ["文件已上傳", "dup"],
+    ["已存在", "dup"],
     ["上传失败", "retry"],
     ["This file has already been uploaded", "dup"],
     ["View Activity", "ok"],
@@ -266,36 +261,126 @@ test("multi-select unavailable: use one file at a time", async () => {
     [1, 1, 1, 1, 1],
   );
 });
-test("mixed results retry only the explicitly failed item", async () => {
+test("mixed results preserve confirmed outcomes and retry the rest individually", async () => {
   const h = await runQueue(4, 10, true, [
-    "成功导入",
-    "上传失败",
-    "This file has already been uploaded",
-    "不支持",
-    "View Activity",
+    "成功导入", "上传失败", "This file has already been uploaded", "不支持",
+    "View Activity", "文件已上传",
   ]);
-  assert.deepEqual(
-    h.batches.map((x) => x.length),
-    [4, 1],
-  );
-  assert.equal(h.batches[1][0], "00001.gpx");
-  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,dup,rejected");
+  assert.deepEqual(h.batches.map((x) => x.length), [4, 1, 1]);
+  assert.deepEqual(h.seen.slice(4), ["00001.gpx", "00003.gpx"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,dup,dup");
   await h.run("scan(makeRecords(4))");
   await h.run("processBatch(false)");
-  assert.equal(h.seen.length, 5);
+  assert.equal(h.seen.length, 6);
 });
-test("generic completion cannot mark an unidentified item as successful", async () => {
-  const h = await runQueue(3, 10, true, ["导入成功", "Import Complete", "查看活动"]);
-  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,done,ok");
-  assert.equal(h.seen.length, 3);
+test("generic completion stays unconfirmed even after three retries", async () => {
+  const h = await runQueue(3, 10, true, [
+    "导入成功", "Import Complete", "查看活动", ...Array(3).fill("Import Complete"),
+  ]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,unknown,ok");
+  assert.deepEqual(h.seen.slice(3), Array(3).fill("00001.gpx"));
 });
-test("partial ambiguity keeps confirmed successes and pauses for review", async () => {
-  const h = await runQueue(3, 10, true, ["导入成功", "未知错误", "上传失败"]);
-  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,review,retry");
-  assert.equal(h.batches.length, 1);
-  await h.run("processBatch(false)");
-  assert.equal(h.batches[1][0], "00002.gpx");
+test("ten-file mixed completion from a real-world pattern does not stop the next batch", async () => {
+  const h = await runQueue(12, 10, true, [
+    ...Array(6).fill("导入完成"), ...Array(4).fill("文件已上传"),
+    "导入成功", "文件已上传", ...Array(6).fill("查看活动"),
+  ]);
+  assert.deepEqual(h.batches.map((x) => x.length), [10, 2, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(h.seen.slice(12), h.seen.slice(0, 6));
+  assert.equal(h.run("rows.every(r => !pending(r) && !isFailure(r))"), true);
+});
+test("even consecutive failures run in rounds and stop permanently at four attempts", async () => {
+  const h = await runQueue(4, 3, true, [
+    "发生意外错误", "上传失败", "未知错误", "导入成功",
+    "上传失败", "不支持", "已经上传过", "上传失败", "未知错误", "上传失败", "未知错误",
+  ]);
+  assert.deepEqual(h.seen.map(f => Number(f.slice(0, 5))), [0,1,2,3,0,1,2,0,1,0,1]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "failed,unknown,dup,ok");
+  assert.equal(h.run("rows.map(r=>r.attempts).join()"), "4,4,2,1");
+  assert.match(h.run('$("export").textContent'), /（2）/);
+  await h.run('$("files").onchange({target:{files:makeRecords(4)}})');
+  assert.equal(h.run('$("export").disabled'), false);
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length, 11);
+});
+test("restore older unresolved states and never grant extra attempts after interruption", async () => {
+  const h = harness();
+  await h.run("scan(makeRecords(7))");
+  h.run(`["review","done","rejected","retry","sending","sending","ok"].forEach((s,i) =>
+    db[rows[i].id] = {s, attempts: i === 4 ? 4 : i === 5 ? 3 : undefined})`);
+  h.seq.splice(0, h.seq.length, ...Array(20).fill("上传失败"));
+  await h.run('$("open").onclick()');
+  await h.run('$("start").onclick()');
+  assert.deepEqual([0,1,2,3,4,5,6].map(i=>h.seen.filter(f=>f===`0000${i}.gpx`).length),
+    [3,3,3,3,0,1,0]);
+  assert.equal(h.run("rows[4].s"), "unknown");
+});
+test("pause while waiting and resume without losing the retry count", async () => {
+  const h = harness();
+  h.seq.splice(0,h.seq.length,...Array(5).fill("上传失败"));
+  await h.run("scan(makeRecords(1))");
+  await h.run('$("open").onclick()');
+  h.run(`const originalWait = waitUntil;
+    waitUntil = async end => { if (rows[0].attempts === 2) $("stop").onclick(); else await originalWait(end); }`);
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length, 2);
+  h.run("waitUntil = originalWait");
+  await h.run('$("start").onclick()');
   assert.equal(h.seen.length, 4);
+  assert.equal(h.run("rows[0].s"), "failed");
+});
+function mockFolder(h) {
+  h.run(`const output = new Map();
+    globalThis.showDirectoryPicker = async options => {
+      assert.equal(options.mode, "readwrite");
+      return { getDirectoryHandle: async (name, flags) => {
+        assert.match(name, /^Garmin-Failed-/);
+        assert.ok(flags.create);
+        return { getFileHandle: async filename => {
+          assert.ok(!output.has(filename));
+          return { createWritable: async () => ({
+            write: async blob => output.set(filename, blob), close: async () => {},
+          }) };
+        }};
+      }};
+    };`);
+}
+test("export only exhausted files from nested ZIPs, with original bytes and mapped CSV", async () => {
+  const h = harness();
+  await h.run("scan([sample])");
+  h.run(`rows[0].s="failed";rows[6].s="unknown";rows[1].s="dup";rows[2].s="retry";
+    rows[0].attempts=rows[6].attempts=4; rows[0].why="网页拒绝文件";`);
+  mockFolder(h);
+  await h.run('$("export").onclick()');
+  assert.equal(h.run("output.size"), 3);
+  const names = Array.from(h.run("[...output.keys()]"));
+  assert.equal(names[0], "00001-0.fit");
+  assert.equal(names[1], "00002-0.FIT");
+  assert.equal(names[2], "失败清单.csv");
+  for (const i of [0, 6]) {
+    assert.equal(await h.run(`fingerprint(output.get(exportName(rows[${i}].name, ${i ? 1 : 0})))`),
+      h.run(`rows[${i}].hash`));
+  }
+  const report = await h.run('output.get("失败清单.csv").text()');
+  assert.match(report, /files.zip!\/0.fit/);
+  assert.match(report, /网页拒绝文件/);
+  assert.match(report, /重试后仍未确认/);
+  assert.match(report, /"3","00002-0.FIT","成功"/);
+  assert.equal(report.trim().split("\n").length, 3);
+});
+test("export handles cancel, filename collisions, path separators and changed files", async () => {
+  const h = await runQueue(2, 1, false, Array(8).fill("上传失败"));
+  h.run(`globalThis.showDirectoryPicker = async () => { throw {name:"AbortError"} };`);
+  await h.run('$("export").onclick()');
+  assert.equal(h.run('$("export").disabled'), false);
+  assert.doesNotMatch(h.run('exportName("../a/b:c.gpx",0)'), /[/:]/);
+  assert.equal(h.run('exportName("a.fit",0) !== exportName("a.fit",1)'), true);
+  mockFolder(h);
+  h.run('rows[0].load = async () => new Blob(["changed"])');
+  await h.run('$("export").onclick()');
+  assert.equal(h.run("output.size"), 2);
+  assert.match(await h.run('output.get("失败清单.csv").text()'), /源文件已改变/);
+  assert.match(h.run('$("state").textContent'), /1 \/ 2/);
 });
 test("batch boundaries protect filename mapping and limit memory", () => {
   const { run } = harness();
@@ -318,4 +403,47 @@ test("both READMEs link to each other and the verified flat download", () => {
     path.join(__dirname, "..", "scripts", "package.py"),
     "--check",
   ]);
+});
+
+test("one click through on-disk export after rescan, including same-name sources", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "garmin-export-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const h = harness(true);
+  h.seq.splice(0, h.seq.length, "导入失败", "未知错误", "文件已上传",
+    ...Array(3).fill(["导入失败", "未知错误"]).flat());
+  const scanFiles = 'scan(makeRecords(3).map(file => new File([file], "ride.gpx")))';
+  await h.run(scanFiles);
+  await h.run('$("open").onclick()');
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length, 9);
+  await h.run(scanFiles);
+  let target;
+  h.setPicker(async () => ({
+    async getDirectoryHandle(name) {
+      target = path.join(tmp, name);
+      fs.mkdirSync(target);
+      return {
+        async getFileHandle(filename) {
+          const dest = path.join(target, filename);
+          return { createWritable: async () => ({
+            async write(blob) {
+              fs.writeFileSync(dest, new Uint8Array(await blob.arrayBuffer()), { flag: "wx" });
+            },
+            async close() {},
+            async abort() {},
+          }) };
+        },
+      };
+    },
+  }));
+  await h.run('$("export").onclick()');
+  assert.deepEqual(fs.readdirSync(target).sort(), ["00001-ride.gpx", "00002-ride.gpx", "失败清单.csv"]);
+  for (let i = 0; i < 2; i++) {
+    const file = fs.readFileSync(path.join(target, "0000" + (i + 1) + "-ride.gpx"), "utf8");
+    assert.equal(file, '<gpx version="1.1">' + i + "</gpx>");
+  }
+  const report = fs.readFileSync(path.join(target, "失败清单.csv"), "utf8");
+  assert.match(report, /重试失败/);
+  assert.match(report, /重试后仍未确认/);
+  assert.doesNotMatch(report, /已存在/);
 });

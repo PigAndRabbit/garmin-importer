@@ -42,7 +42,7 @@ section {
 }
 p,
 footer,
-.check {
+#exports {
   color: #496071;
   font-size: 14px;
 }
@@ -82,9 +82,12 @@ button:disabled {
   color: white;
   border-color: #08645e;
 }
-.check {
-  display: block;
-  margin-top: 16px;
+#exports {
+  margin: 16px 0;
+}
+summary {
+  cursor: pointer;
+  color: #913816;
 }
 progress {
   width: 100%;

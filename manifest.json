@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FIT 分批导入助手 · 国际版",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "用当前浏览器打开 Garmin Connect 国际版导入页，依次提交选定的 FIT、GPX 和 TCX，保留本地进度。非 Garmin 官方工具。",
   "permissions": ["storage"],
   "background": { "service_worker": "open.js" },

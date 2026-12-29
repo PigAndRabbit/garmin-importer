@@ -2,7 +2,7 @@
 
 # Garmin Importer
 
-Import your activity and wellness history into **Garmin Connect Global** from Chrome or Edge. Select your original Garmin export ZIP, try one activity, then import the rest in batches. The extension uses your existing Garmin browser session and saves progress locally.
+Import your activity and wellness history into **Garmin Connect Global** from Chrome or Edge. Select your original Garmin export ZIP, then start the import with one click. The extension finishes the first pass, retries unresolved files up to three times and lets you export the remaining files to a separate folder. The extension uses your existing Garmin browser session and saves progress locally.
 
 **[Download the extension ZIP](https://github.com/PigAndRabbit/garmin-importer/raw/refs/heads/main/downloads/GarminImport.zip)** · [Garmin import page](https://connect.garmin.com/app/import-data) · [Report an issue](https://github.com/PigAndRabbit/garmin-importer/issues)
 
@@ -21,15 +21,16 @@ You can use the extension without Python, Node.js or an API key. The controls ar
 
 1. Click **打开佳明导入页** (Open Garmin). Sign in if needed, check the destination account, and return to the extension. Keep both tabs open.
 2. Leave **全部可识别记录** (All recognized records) selected. Click **选择 ZIP 或记录文件** and select the **data ZIP from Garmin**. You can also choose an extracted folder with **选择文件夹**. The scan includes subfolders.
-3. Check the scan counts and click **先试 1 个** (Try one). In a separate tab, verify the date, activity type and details in Garmin Connect.
-4. Click **批量导入 / 续传** (Import or resume). You can use other tabs. Keep the computer awake and leave the dedicated import tab alone.
-5. Click **导出 CSV** (Export CSV) and review skipped, rejected and uncertain files.
+3. Check the count and destination account. Click **一键导入 / 续传** (Import or resume) to start immediately. There is no second confirmation. **先试 1 个** (Try one) is optional and also includes retries.
+4. You can use other tabs. Keep the computer awake and leave the dedicated tab alone. After the first pass the extension retries outstanding files individually. **An unconfirmed record may already be in Garmin. Retrying could create duplicates.**
+5. Expand **查看失败和未确认清单** to inspect remaining files. Click **导出失败文件夹** (Export failures) and choose a destination. For a full report including skipped files, click **导出全部 CSV** (Export all results).
 
 ### Resume or upgrade
 
 - **Resume** in the same browser profile with the same progress label and select the same files again. The default label is `global`.
 - **Switch accounts** by choosing a new progress label. The extension does not read your account identity.
 - **Upgrade** by pausing the queue and exporting the CSV. Copy all eight files from the new ZIP into the folder you originally loaded, then click **Reload** on the browser’s extensions page. Moving the folder, uninstalling the extension or clearing its data may lose progress. The CSV is a report and cannot restore the queue.
+- Version 1.1 did not track attempts. Legacy unresolved, rejected, interrupted and pending retry entries count as one prior attempt and can receive up to three retries.
 
 ## Choose a batch size
 
@@ -37,7 +38,7 @@ The default is **10 files per submission**. Choose 1, 5, 10, 25 or 50. Only one 
 
 - For many small files, try 25. If the page lacks multi-select support, the extension switches to individual uploads. Choose 1 for easier troubleshooting when Garmin only shows a batch summary.
 - The extension separates record categories and splits batches when filenames could be confused or the combined size would exceed 16 MiB. A larger individual file can still be sent on its own.
-- Only explicit transient failures are retried individually. If the result is ambiguous, check the affected files in Garmin. **暂停** (Pause) lets a submitted batch finish.
+- Retries always run one file at a time to isolate ambiguous batch results. **暂停** (Pause) lets a submitted batch finish.
 
 In an offline test with 100 small, uniquely named records of the same type, individual mode made 100 form submissions, the default made 10 and batches of 25 made 4. Actual elapsed time depends on your connection, Garmin’s processing time and rate limits.
 
@@ -54,25 +55,28 @@ The extension skips plain text, JSON and Garmin summary CSV files. A TXT file wi
 
 Stored and Deflate ZIPs are supported up to four levels deep. Limits are 16 GiB per ZIP, 24 GiB of candidate records per scan, 50 MiB per FIT and 25 MiB per GPX or TCX. Extract encrypted or split archives manually. Garmin also applies its own file size, content and data point limits.
 
-## Troubleshooting
+## Retries and failed files
 
-| Status in the extension | What to do |
+| Status | Behavior |
 | --- | --- |
-| 成功 / 已存在 | Garmin reported success or a duplicate. Resume skips the file. |
-| 等待重试 | Up to three retries after 10, 30 and 90 seconds. Rate limits use 60, 120 and 300 seconds. |
-| 网页已完成，待核对 | The page reported completion without confirming the individual record. The queue continues. Verify the record in Garmin. |
-| 待核对 / 意外中断 | The outcome is uncertain. Check the record by date before resending. |
-| 被拒绝 | Check the file format, size and device registration. |
+| 成功 / 已存在 | Garmin reported success or a duplicate. Future runs skip the file. |
+| 等待重试 | Failures, rejections, timeouts, interruptions and generic completion notices enter the next round. Up to three retries follow the initial attempt, with minimum delays of 10, 30 and 90 seconds. |
+| 重试失败 | The final attempt returned an explicit error or rejection. The file appears in the failure list. |
+| 重试后仍未确认 | The final result is uncertain. The same list includes these files. Check Garmin before uploading them again. |
 
-To retry records you have confirmed are missing, select only those files and check **仅重发已人工核实缺失的待核对 / 被拒绝项**. If the session expires, the upload field is missing or a verification prompt appears, resolve it manually, then open a new Garmin tab from the extension.
+Rate limits put the entire queue on a timer and processing resumes automatically. If a login, verification or permissions issue occurs, the dedicated tab closes or the import field cannot be found, resolve the issue and open a fresh Garmin tab from the extension before resuming.
+
+- The extension stores attempt counts and outcomes locally by progress label and content hash. Starting again skips files that exhausted their retries. Reselect the original data after reopening the extension to restore the corresponding list.
+- **导出失败文件夹** creates a new `Garmin-Failed-…` folder in the selected directory. It contains only records that exhausted their retries and a `失败清单.csv` report. The extension extracts files from nested archives, adds numbered prefixes to avoid name collisions and uses `.fit` for binary FIT records stored as TXT. File contents remain unchanged.
+- The CSV includes source paths, status, reason, hash, retry count, exported name and write result. Keep your original files. The extension does not store their contents in the progress database.
 
 The extension recognizes common Garmin messages in English, Simplified Chinese and Traditional Chinese. Site changes may affect detection. When reporting a problem, include your browser version, page language and a redacted error message. Keep activity files, GPS tracks, full CSV reports and account details private.
 
 ## Data and permissions
 
 - The extension requests `storage` and runs its page script on the two configured import paths at `connect.garmin.com`. It uses Garmin’s file picker and import button. You never need to share passwords or cookies with the extension.
-- Scanning, extraction and SHA-256 deduplication run locally. Once you confirm, the Garmin page uploads selected records. The extension has no separate backend, analytics or remote scripts.
-- Local progress includes a label, file hashes, statuses, reasons and retry times. The CSV includes paths and hashes. Treat it as private.
+- Scanning, extraction and SHA-256 deduplication run locally. When you start an import, the Garmin page uploads selected records. The extension has no separate backend, analytics or remote scripts.
+- Local progress includes a label, file hashes, statuses, reasons, attempt counts and retry times. The CSV includes paths and hashes. Treat it as private.
 
 ## Development
 

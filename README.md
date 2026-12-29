@@ -1,18 +1,20 @@
+**简体中文** · [English](README.en.md)
+
 # Garmin Importer · 佳明批量导入助手
 
 用 Chrome 或 Edge 把历史记录批量导入 **Garmin Connect 国际版**。直接选择佳明导出的 ZIP，扩展在本机查找记录、按内容去重，并通过当前浏览器已登录的佳明网页提交。支持暂停、断点续传和 CSV 结果清单。
 
-[下载最新源码 ZIP](https://github.com/PigAndRabbit/garmin_importer/archive/refs/heads/main.zip) · [佳明国际版导入页](https://connect.garmin.com/app/import-data) · [报告问题](https://github.com/PigAndRabbit/garmin_importer/issues)
+**[下载插件 ZIP](https://github.com/PigAndRabbit/garmin-importer/raw/refs/heads/main/downloads/GarminImport.zip)** · [佳明国际版导入页](https://connect.garmin.com/app/import-data) · [报告问题](https://github.com/PigAndRabbit/garmin-importer/issues)
 
 > 非 Garmin 官方扩展。请先备份原始导出包，试传一条并在目标账号核对。健康记录可能受设备绑定与账号状态限制，无法保证跨区完整恢复。请勿为了重试而删除原账号。
 
 ## 安装
 
-1. 下载并解压上面的**源码 ZIP**。保留解压后的目录，浏览器需要从这里加载扩展。
+1. 将上方的 **GarminImport.zip** 解压到一个固定文件夹，例如 `GarminImport`。该文件夹直接包含 `manifest.json` 和另外 7 个插件文件。
 2. 在电脑上使用平时登录佳明的浏览器，打开扩展管理页面，开启右上角或侧边栏的开发者模式。
    - Chrome 打开 `chrome://extensions/`，点击 **加载未打包的扩展程序**。
    - Edge 打开 `edge://extensions/`，点击 **加载解压缩的扩展**。
-3. 选择解压后的 **`garmin_importer-main/extension/`** 文件夹，确认里面有 `manifest.json`。
+3. 直接选择刚才解压得到的 **`GarminImport` 文件夹**。浏览器会从这里加载插件，请保留该文件夹。
 4. 点击浏览器工具栏的拼图图标，打开 **FIT 分批导入助手 · 国际版**。
 
 使用扩展无需安装 Python、Node.js 或提供 API Key。
@@ -25,9 +27,11 @@
 4. 确认无误后点击 **批量导入 / 续传**。导入期间可使用其他标签页，避免手动操作专用导入页或让电脑休眠。
 5. 完成后点击 **导出 CSV**，检查跳过、被拒绝和待核对的文件。
 
-**中断后继续**：在同一浏览器配置中重新打开助手，保留原来的本地进度标签，重新选择原文件或 ZIP 即可。单账号默认用 `global`。切换目标账号时务必换标签，扩展不会读取账号身份。
+### 续传和升级
 
-**从旧版升级**：先暂停并导出 CSV。将新版本 `extension/` 内的文件覆盖到原先加载的目录，保持原路径，然后在扩展管理页点“重新加载”。移动目录、卸载或清除扩展数据可能导致原进度不可用。CSV 仅用于核对，不能恢复进度。
+- **续传**时在同一浏览器配置中重新打开助手，保留原来的本地进度标签，重新选择原文件或 ZIP。单账号默认用 `global`。
+- **切换账号**时更换本地进度标签。助手不会自动读取账号身份。
+- **升级**前先暂停并导出 CSV。把新 ZIP 中的 8 个文件覆盖到浏览器原先加载的目录，保持原路径，再到扩展管理页点“重新加载”。移动目录、卸载或清除扩展数据可能导致原进度不可用。CSV 仅用于核对，不能恢复进度。
 
 ## 如何加快导入
 
@@ -74,16 +78,19 @@
 
 ## 开发与测试
 
-`extension/` 是可直接加载的 Manifest V3 扩展。面板与队列在 `panel.js`，网页交互在 `bridge.js`，识别和结果分类在 `common.js`，压缩包读取在 `zip.js`。
+仓库根目录可直接作为 Manifest V3 扩展加载。面板与队列在 `panel.js`，网页交互在 `bridge.js`，识别和结果分类在 `common.js`，压缩包读取在 `zip.js`。
 
 在仓库根目录使用 Node.js 22+ 和 Python 3.9+，无需安装第三方依赖。
 
 ```sh
-node --test tests/import.test.cjs
 python3 scripts/package.py
+node --test tests/import.test.cjs
+python3 scripts/package.py --check
 ```
 
-Windows PowerShell 如仅有 `python` 命令，运行测试前设置 `$env:PYTHON = "python"`，打包时使用 `python scripts/package.py`。生成的 `dist/GarminImport-<版本>.zip` 只包含运行文件，解压后可直接加载。
+Windows PowerShell 如仅有 `python` 命令，运行测试前设置 `$env:PYTHON = "python"`，打包时使用 `python scripts/package.py`。打包脚本生成 `dist/GarminImport-<版本>.zip`，并更新本页下载链接指向的 `downloads/GarminImport.zip`。两份 ZIP 均只包含 8 个运行文件。`--check` 校验下载包的文件列表及内容，保留现有下载包。
+
+开发时请使用 Git 克隆仓库。`.gitattributes` 将文档、测试、打包脚本和下载目录排除在 Git 归档之外。
 
 测试在内存中生成合成记录并模拟网页交互，覆盖嵌套 ZIP、去重、分块传输、重试上限、登录中断和续传。测试不连接真实账号，无法验证佳明服务器最终是否接收记录。
 

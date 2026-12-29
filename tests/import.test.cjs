@@ -4,7 +4,7 @@ const vm = require("vm"),
 const test = require("node:test");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const read = (n) => fs.readFileSync(path.join(__dirname, "..", "extension", n), "utf-8");
+const read = (n) => fs.readFileSync(path.join(__dirname, "..", n), "utf-8");
 const sample = execFileSync(process.env.PYTHON || "python3", [path.join(__dirname, "fixtures.py")]);
 // One isolated content-script context per navigation. Time advances without real sleeps.
 function harness(multiple = false) {
@@ -305,4 +305,17 @@ test("batch boundaries protect filename mapping and limit memory", () => {
   assert.equal(count([a, { ...a, name: "11.fit", size: 1 }]), 1);
   assert.equal(count([a, { ...a, name: "2.fit", kind: "wellness", size: 1 }]), 1);
   assert.equal(count([a, { ...a, name: "2.fit", size: 1 }]), 2);
+});
+
+test("both READMEs link to each other and the verified flat download", () => {
+  const download = "https://github.com/PigAndRabbit/garmin-importer/raw/refs/heads/main/downloads/GarminImport.zip";
+  for (const [doc, other] of [["README.md", "README.en.md"], ["README.en.md", "README.md"]]) {
+    const body = read(doc);
+    assert.ok(body.includes("](" + other + ")"));
+    assert.ok(body.includes("](" + download + ")"));
+  }
+  execFileSync(process.env.PYTHON || "python3", [
+    path.join(__dirname, "..", "scripts", "package.py"),
+    "--check",
+  ]);
 });

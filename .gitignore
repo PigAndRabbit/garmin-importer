@@ -1,0 +1,25 @@
+# Local exports, health data and progress
+*.zip
+*.fit
+*.FIT
+*.tcx
+*.TCX
+*.gpx
+*.GPX
+*.csv
+*.sqlite*
+*.jsonl
+DI_CONNECT/
+.garmin-import/
+data/
+exports/
+.env*
+*.log
+*.pem
+
+# Development and packaging
+dist/
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db

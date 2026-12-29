@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FIT 分批导入助手</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <header>GARMIN CONNECT &nbsp; / &nbsp; 国际版 · 非官方工具</header>
+      <h1>导入佳明历史记录</h1>
+      <p>
+        请先用当前浏览器登录佳明国际版。核对目标账号后切回这里，运行期间保留助手和导入页两个标签。
+      </p>
+      <section>
+        <h2>1　确认账号和文件</h2>
+        <div class="row">
+          <button id="open">打开佳明导入页 ↗</button>
+          <label>本地进度标签 <input id="profile" value="global" maxlength="32" size="12" /></label>
+        </div>
+        <p>单账号保留 global 即可。切换账号时请换标签，助手不会自动识别账号。</p>
+        <div class="row">
+          <select id="kind" aria-label="导入范围">
+            <option value="all">全部可识别记录</option>
+            <option value="activity">只选运动记录</option>
+            <option value="wellness">只选健康监测</option>
+            <option value="xml">只选 GPX / TCX</option>
+            <option value="other">只选其他 FIT</option>
+          </select>
+          <button id="dir">选择文件夹</button><button id="pick">选择 ZIP 或记录文件</button>
+        </div>
+        <input type="file" id="folder" webkitdirectory multiple hidden /><input
+          type="file"
+          id="files"
+          multiple
+          accept=".zip,.fit,.gpx,.tcx,.txt"
+          hidden
+        />
+        <p id="summary">支持原始 ZIP、嵌套 ZIP、文件夹及单个记录。扫描时只在本机读取。</p>
+      </section>
+      <section>
+        <h2>2　控制导入</h2>
+        <div class="row">
+          <button id="test" class="primary" disabled>先试 1 个</button
+          ><button id="start" disabled>批量导入 / 续传</button
+          ><button id="stop" disabled>暂停</button><button id="save" disabled>导出 CSV</button>
+        </div>
+        <label class="check"
+          ><input type="checkbox" id="review" /> 仅重发已人工核实缺失的待核对 /
+          被拒绝项（请先单独选中这些文件）</label
+        >
+        <progress aria-label="当前进度" id="progress" value="0" max="1"></progress>
+        <div id="state" role="status">等待选择</div>
+        <pre id="log"></pre>
+      </section>
+      <footer>
+        请只选择你打算导入的佳明数据。文件经佳明网页提交。助手只保存文件指纹与状态，不保存账号密码。导出的
+        CSV 含文件路径，请妥善保存。
+      </footer>
+    </main>
+    <script src="common.js"></script>
+    <script src="zip.js"></script>
+    <script src="panel.js"></script>
+  </body>
+</html>

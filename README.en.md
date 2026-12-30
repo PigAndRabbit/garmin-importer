@@ -64,7 +64,7 @@ Stored and Deflate ZIPs are supported up to four levels deep. Limits are 16 GiB 
 | 重试失败 | The final attempt returned an explicit error or rejection. The file appears in the failure list. |
 | 重试后仍未确认 | The final result is uncertain. The same list includes these files. Check Garmin before uploading them again. |
 
-The extension matches filenames to page rows, including full names in tooltips, and uses regular expressions on visible messages and icon labels. **已上传** means the record already exists. **已成功上传** and **导入成功** indicate a new success. Both outcomes skip retries. The log and CSV include the matched phrase. A batch completion notice alone cannot confirm individual files. The extension does not inspect server responses or independently verify that Garmin stored the data.
+The extension matches filenames to page rows, including full names in tooltips, and uses regular expressions on visible messages and icon labels. **已上传** means the record already exists. **已成功上传** and **导入成功** indicate a new success. Both outcomes skip retries. The log and CSV include the matched phrase. Starting with 1.3.1, **导入完成** (Import Complete) counts as success after the page settles if it appears in a named file row or follows a single-file submission without errors. A batch heading alone does not confirm individual files. The extension retries unresolved items and keeps previously saved outcomes unchanged. The extension does not inspect server responses or independently verify that Garmin stored the data.
 
 A device registration prompt pauses processing. Confirmed outcomes are saved and unresolved files keep their retry budget. Add and sync the device in the destination account, then resume. Upgrading preserves previously recorded outcomes.
 

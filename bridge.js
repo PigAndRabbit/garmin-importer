@@ -48,15 +48,26 @@ const lines = () =>
     .split(/\n/)
     .map((s) => s.trim())
     .filter(Boolean);
+// A completion label only counts in the scope of one file. Keep it tentative
+// until the page settles, so a delayed per-file error can still take precedence.
+function fileResult(text) {
+  const explicit = pageResult(text);
+  if (explicit.s) return explicit;
+  const normalized = text.replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, "$1");
+  const match = normalized.match(/(?:^|\t)[ \t]*(?:[\d.,]+\s*(?:[kmgt]?i?b|字节)\s*)?(导入完成|匯入完成|import\s+complete(?:d)?)[。.!！]?[ \t]*$/im);
+  return match ? { s: "complete", why: "网页：" + match[1].replace(/\s+/g, " ") } : explicit;
+}
 // Match visible result rows by filename, including truncated labels with a full title.
 // A page summary or the position of a row is not evidence for an individual upload.
 function rowResults(names, delta) {
   const found = new Map();
-  function inspect(text) {
+  function inspect(text, scoped = true) {
     const matches = names.filter((n) => text.includes(n));
     if (matches.length !== 1) return;
     const name = matches[0];
-    const result = pageResult(text.replaceAll(name, ""));
+    const content = text.replaceAll(name, "");
+    const result = scoped ? fileResult(content) : pageResult(content);
     if (!result.s) return;
     const prev = found.get(name);
     found.set(name, prev && prev.s !== result.s
@@ -93,7 +104,10 @@ function rowResults(names, delta) {
         const text = rowText(el);
         if (names.filter((n) => text.includes(n)).length > 1) break;
         const count = found.size;
-        inspect(text);
+        // Do not use the heading of an enclosing page/section as row evidence.
+        const rowLike = el.matches(selector) || el.childElementCount <= 5 &&
+          names.some(n => text.includes(n) && text.indexOf(n) < text.search(/导入完成|匯入完成|import complete/i));
+        inspect(text, rowLike);
         if (count !== found.size || el.matches(selector)) break;
       }
     }
@@ -113,7 +127,7 @@ function mapped(files, states, why = "") {
       const result = states[i];
       return {
         hash,
-        s: result?.s || "review",
+        s: result?.s === "complete" ? "review" : result?.s || "review",
         why: result?.why || (!result?.s || result.s === "review" ? why : ""),
       };
     }),
@@ -150,10 +164,11 @@ async function submit(msg) {
   let clicked = false,
     seen = "",
     since = 0,
-    states = [];
+    states = [],
+    lastSettled = [];
   while (Date.now() - start < 90000 + 5000 * (files.length - 1)) {
     await sleep(250);
-    if (!allowed()) return mapped(files, states, "网站跳转，请核对");
+    if (!allowed()) return mapped(files, lastSettled, "网站跳转，请核对");
     const delta = lines()
       .filter((s) => !original.has(s))
       .join("\n");
@@ -179,7 +194,10 @@ async function submit(msg) {
     }
     // Read each poll: icon titles and accessible labels can change without innerText changing.
     const current = rowResults(names, delta);
-    if (files.length === 1 && !current[0].s) current[0] = pageResult(text);
+    if (files.length === 1 && (!current[0].s || current[0].s === "complete")) {
+      const single = fileResult(text);
+      if (single.s) current[0] = single;
+    }
     // Some pages remove earlier rows after the last file finishes.
     states = current.map((item, i) =>
       !item.s && ["ok", "dup"].includes(states[i]?.s) ? states[i] : item);
@@ -187,37 +205,46 @@ async function submit(msg) {
       return { ...mapped(files, states, "登录或权限异常，需核对"), pause: "请检查登录、权限和已提交记录" };
     const blocked = status === "device" || states.some(r => r.s === "device");
     const limited = status === "limit" || states.some(r => r.s === "limit");
-    const complete = /import complete|导入完成|匯入完成/i.test(text);
-    const signature = JSON.stringify([states, complete, delta]);
+    // A completed row can appear while the other files are still uploading.
+    const summary = /^(?:import complete(?:d)?|导入完成|匯入完成)[。.!！]?$/im.test(delta);
+    const signature = JSON.stringify([states, delta]);
     if (signature !== seen) {
+      lastSettled = states;
       seen = signature;
       since = Date.now();
     }
-    if (Date.now() - since < 750) continue;
+    const stable = Date.now() - since;
+    if (stable < 750) continue;
+    const inProgress = /(?:^|\n)\s*(?:uploading|importing|正在上传|正在导入|上傳中|匯入中)/i.test(text);
+    const tentative = states.some(r => r.s === "complete");
+    if (tentative && stable < 2200) continue;
+    const settled = tentative && !inProgress
+      ? states.map(r => r.s === "complete" ? { ...r, s: "ok" } : r)
+      : states;
+    lastSettled = settled;
     if (blocked) {
-      if (states.every(r => r.s) || Date.now() - since > 3000)
-        return { ...mapped(files, states), pause: device, device: true };
+      if (settled.every(r => r.s) || stable > 3000)
+        return { ...mapped(files, settled), pause: device, device: true };
       continue;
     }
-    const inProgress = /(?:^|\n)\s*(?:uploading|importing|正在上传|正在导入|上傳中|匯入中)/i.test(text);
-    if (!inProgress && states.every(r => r.s && r.s !== "review"))
-      return { ...mapped(files, states), limited };
-    if (limited && Date.now() - since > 3000)
-      return { ...mapped(files, states, "网站限流，未确认文件结果"), limited };
-    if (!inProgress && Date.now() - since > 2200 && (complete || states.every(r => r.s))) {
+    if (!inProgress && settled.every(r => r.s && r.s !== "review"))
+      return { ...mapped(files, settled), limited };
+    if (limited && stable > 3000)
+      return { ...mapped(files, settled, "网站限流，未确认文件结果"), limited };
+    if (!inProgress && stable > 2200 && (summary || settled.every(r => r.s))) {
       return {
-        ...mapped(files, states, complete ? "网页显示完成，未确认单个文件的结果" : "网页提示含义不明确"),
+        ...mapped(files, settled, summary ? "仅有整批完成提示，未匹配到该文件的结果" : "网页提示含义不明确"),
         limited,
       };
     }
   }
-  return mapped(files, states, "提交超时，请核对该批结果");
+  return mapped(files, lastSettled, "提交超时，请核对该批结果");
 }
 chrome.runtime.onMessage.addListener((msg, from, reply) => {
   if (from.id !== chrome.runtime.id || from.url !== chrome.runtime.getURL("panel.html")) return;
   if (msg.op === "check") {
     const box = findBox();
-    reply({ nonce, protocol: 4, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
+    reply({ nonce, protocol: 5, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
     return;
   }
   if (msg.op === "chunk") {

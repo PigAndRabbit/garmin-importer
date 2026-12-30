@@ -218,7 +218,7 @@ async function prepare() {
     const x = await message({ op: "check" }).catch(() => null);
     if (x?.ready && x.nonce !== old) {
       old = x.nonce;
-      if (x.protocol !== 4) throw Error("扩展已更新，请重新打开佳明导入页");
+      if (x.protocol !== 5) throw Error("扩展已更新，请重新打开佳明导入页");
       return x;
     }
     await sleep(300);

@@ -13,7 +13,7 @@ function harness(multiple = false, renderRows = null) {
     seen = [],
     seq = [
       "上传失败",
-      "Import Complete",
+      "上传失败",
       "This file has already been uploaded",
       "View Activity",
       "导入成功",
@@ -279,20 +279,58 @@ test("mixed results preserve confirmed outcomes and retry only unresolved files"
   await h.run("processBatch(false)");
   assert.equal(h.seen.length, 6);
 });
-test("generic completion stays unconfirmed even after three retries", async () => {
-  const h = await runQueue(3, 10, true, [
-    "导入成功", "Import Complete", "查看活动", ...Array(3).fill("Import Complete"),
+test("single-file completion is a success and survives rescan without replay", async () => {
+  const h = await runQueue(1, 10, true, ["导入完成"]);
+  assert.equal(h.run("rows[0].s"), "ok");
+  assert.equal(h.run("rows[0].why"), "网页：导入完成");
+  assert.equal(h.seen.length, 1);
+  await h.run("scan(makeRecords(1))");
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length, 1);
+});
+test("completion in a named row is distinct from a batch heading", async () => {
+  const h = await runQueue(4, 10, true, [
+    "导入完成", "已上传", "上传失败", "Import Complete", "匯入完成",
   ]);
-  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,unknown,ok");
+  assert.deepEqual(h.batches.map(x=>x.length), [4,1]);
+  assert.equal(h.seen[4], "00002.gpx");
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,dup,ok,ok");
+});
+test("a batch-only heading does not turn unresolved files into successes", async () => {
+  const h = await runQueue(3, 10, true, [
+    "导入成功", "12 KB\n导入完成", "已上传", "上传失败", "上传失败", "上传失败",
+  ]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,failed,dup");
   assert.deepEqual(h.seen.slice(3), Array(3).fill("00001.gpx"));
+});
+test("single-file completion does not override errors, negative text or progress", async () => {
+  for (const result of ["导入完成\n上传失败", "尚未导入完成", "导入完成\n请重试", "导入完成\n正在导入"]) {
+    const h = await runQueue(1, 1, true, [result, "已上传"]);
+    assert.equal(h.seen.length, 2, result);
+    assert.equal(h.run("rows[0].s"), "dup");
+  }
+});
+test("table cells can contain split completion labels or delayed explicit failures", async () => {
+  const h = harness(true, (files, clock) => files.map(f => ({
+    firstChild: true, innerText: f.name + "\n21 KB\n" +
+      (f.name === "00001.gpx" && clock >= 2000 ? "上传失败" : "导入完\n成"),
+    getAttribute: () => "", getClientRects: () => [1], querySelectorAll: () => [],
+  })));
+  h.seq.splice(0, h.seq.length, "21 KB", "21 KB\n导入完成");
+  await h.run("scan(makeRecords(2))");
+  await h.run('$("open").onclick()');
+  h.run('$("batch").value="10"');
+  await h.run('$("start").onclick()');
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,failed");
+  assert.deepEqual(h.seen, ["00000.gpx", ...Array(4).fill("00001.gpx")]);
 });
 test("ten-file mixed completion from a real-world pattern does not stop the next batch", async () => {
   const h = await runQueue(12, 10, true, [
     ...Array(6).fill("导入完成"), ...Array(4).fill("文件已上传"),
-    "导入成功", "文件已上传", ...Array(6).fill("查看活动"),
+    "导入成功", "文件已上传",
   ]);
-  assert.deepEqual(h.batches.map((x) => x.length), [10, 2, 6]);
-  assert.deepEqual(h.seen.slice(12), h.seen.slice(0, 6));
+  assert.deepEqual(h.batches.map((x) => x.length), [10, 2]);
+  assert.equal(h.run("rows.filter(r => r.s === 'ok').length"), 7);
   assert.equal(h.run("rows.every(r => !pending(r) && !isFailure(r))"), true);
 });
 test("even consecutive failures run in rounds and stop permanently at four attempts", async () => {
@@ -495,7 +533,7 @@ test("resolve reordered, truncated table labels and delayed status icons without
 });
 test("a device registration prompt saves confirmed rows and preserves the retry budget", async () => {
   const h = await runQueue(3, 10, true, [
-    "您的活动已成功上传。", "抱歉，您的上传失败。 注册您的设备，然后重试。", "已上传",
+    "导入完成", "抱歉，您的上传失败。 注册您的设备，然后重试。", "已上传",
   ]);
   assert.match(h.run('$("state").textContent'), /注册设备/);
   assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,new,dup");
@@ -521,4 +559,26 @@ test("retry batch limits fall to 10, 5 and 1, with the user limit always respect
   assert.equal(h.run("rows.every(r=>r.s==='failed' && r.attempts===4)"),true);
   const small = await runQueue(6,5,true,Array(24).fill("上传失败"));
   assert.deepEqual(small.batches.map(x=>x.length),[5,1,5,1,5,1,1,1,1,1,1,1]);
+});
+
+test("one early completion must not end a batch while other rows are pending", async () => {
+  const h = harness(true, ([a,b], clock) => {
+    if (!b || clock < 5000) return [];
+    return [{
+      firstChild: true, innerText: b.name + "\t12.3 KB\t导入完成",
+      getAttribute: () => "", getClientRects: () => [1], querySelectorAll: () => [],
+    }];
+  });
+  h.seq.splice(0, h.seq.length, "导入完成", "12.3 KB");
+  await h.run("scan(makeRecords(2))");
+  await h.run('$("open").onclick()');
+  h.run('$("batch").value="10"');
+  await h.run('$("start").onclick()');
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok");
+  assert.equal(h.batches.length, 1);
+});
+test("a missing result at timeout does not replay a settled neighbor", async () => {
+  const h = await runQueue(2, 10, true, ["导入完成", "12 KB", "导入成功"]);
+  assert.deepEqual(h.seen, ["00000.gpx", "00001.gpx", "00001.gpx"]);
+  assert.equal(h.run("rows[0].why"), "网页：导入完成");
 });

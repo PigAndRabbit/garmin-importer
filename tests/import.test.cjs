@@ -219,11 +219,11 @@ test("rate limits back off, stop at three retries and persist the cooldown", asy
 });
 test("an actual sign-in prompt pauses the queue and preserves progress", async () => {
   const h = await runQueue(2, 1, false, ["请重新登录"]);
-  assert.equal(h.run("rows.map(x=>x.s).join()"), "retry,new");
+  assert.equal(h.run("rows.map(x=>x.s).join()"), "new,new");
   assert.equal(h.seen.length, 1);
   await h.run("scan(makeRecords(2))");
   await h.run("processBatch(false)");
-  assert.deepEqual(h.seen, ["00000.gpx", "00001.gpx", "00000.gpx"]);
+  assert.deepEqual(h.seen, ["00000.gpx", "00000.gpx", "00001.gpx"]);
 });
 test("recognizes Chinese and English import results", () => {
   const { run } = harness();
@@ -300,14 +300,18 @@ test("a batch-only heading does not turn unresolved files into successes", async
   const h = await runQueue(3, 10, true, [
     "导入成功", "12 KB\n导入完成", "已上传", "上传失败", "上传失败", "上传失败",
   ]);
-  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,failed,dup");
-  assert.deepEqual(h.seen.slice(3), Array(3).fill("00001.gpx"));
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,review,dup");
+  assert.equal(h.seen.length, 3);
+  await h.run("scan(makeRecords(3))");
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length, 3);
 });
 test("single-file completion does not override errors, negative text or progress", async () => {
   for (const result of ["导入完成\n上传失败", "尚未导入完成", "导入完成\n请重试", "导入完成\n正在导入"]) {
     const h = await runQueue(1, 1, true, [result, "已上传"]);
-    assert.equal(h.seen.length, 2, result);
-    assert.equal(h.run("rows[0].s"), "dup");
+    const failed = /上传失败|请重试/.test(result);
+    assert.equal(h.seen.length, failed ? 2 : 1, result);
+    assert.equal(h.run("rows[0].s"), failed ? "dup" : "review");
   }
 });
 test("table cells can contain split completion labels or delayed explicit failures", async () => {
@@ -335,8 +339,8 @@ test("ten-file mixed completion from a real-world pattern does not stop the next
 });
 test("even consecutive failures run in rounds and stop permanently at four attempts", async () => {
   const h = await runQueue(4, 3, true, [
-    "发生意外错误", "上传失败", "未知错误", "导入成功",
-    "上传失败", "不支持", "已经上传过", "上传失败", "未知错误", "上传失败", "未知错误",
+    "上传失败", "上传失败", "导入失败", "导入成功",
+    "上传失败", "不支持", "已经上传过", "上传失败", "上传失败", "上传失败", "未知错误",
   ]);
   assert.deepEqual(h.seen.map(f => Number(f.slice(0, 5))), [0,1,2,3,0,1,2,0,1,0,1]);
   assert.equal(h.run("rows.map(r=>r.s).join()"), "failed,unknown,dup,ok");
@@ -356,7 +360,7 @@ test("restore older unresolved states and never grant extra attempts after inter
   await h.run('$("open").onclick()');
   await h.run('$("start").onclick()');
   assert.deepEqual([0,1,2,3,4,5,6].map(i=>h.seen.filter(f=>f===`0000${i}.gpx`).length),
-    [3,3,3,3,0,1,0]);
+    [0,0,3,3,0,0,0]);
   assert.equal(h.run("rows[4].s"), "unknown");
 });
 test("pause while waiting and resume without losing the retry count", async () => {
@@ -453,8 +457,8 @@ test("one click through on-disk export after rescan, including same-name sources
   const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "garmin-export-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const h = harness(true);
-  h.seq.splice(0, h.seq.length, "导入失败", "未知错误", "文件已上传",
-    ...Array(3).fill(["导入失败", "未知错误"]).flat());
+  h.seq.splice(0, h.seq.length, "导入失败", "上传失败", "文件已上传",
+    ...Array(5).fill("导入失败"), "未知错误");
   const scanFiles = 'scan(makeRecords(3).map(file => new File([file], "ride.gpx")))';
   await h.run(scanFiles);
   await h.run('$("open").onclick()');
@@ -553,12 +557,19 @@ test("registration on last retry pauses instead of exhausting the file", async (
   await h.run('$("start").onclick()');
   assert.equal(h.run("rows[0].s"), "ok");
 });
-test("retry batch limits fall to 10, 5 and 1, with the user limit always respected", async () => {
-  const h = await runQueue(25, 25, true, Array(100).fill("上传失败"));
-  assert.deepEqual(h.batches.map(x=>x.length), [25, 10,10,5, 5,5,5,5,5, ...Array(25).fill(1)]);
+test("100 failures retry in 2, 5 and 10 submissions regardless of initial size", async () => {
+  const h = await runQueue(100, 10, true, Array(400).fill("上传失败"));
+  assert.deepEqual(h.batches.map(x=>x.length), [
+    ...Array(10).fill(10), 50, 50, ...Array(5).fill(20), ...Array(10).fill(10),
+  ]);
   assert.equal(h.run("rows.every(r=>r.s==='failed' && r.attempts===4)"),true);
+  for (let i = 0; i < 400; i += 100) assert.equal(new Set(h.seen.slice(i,i+100)).size, 100);
   const small = await runQueue(6,5,true,Array(24).fill("上传失败"));
-  assert.deepEqual(small.batches.map(x=>x.length),[5,1,5,1,5,1,1,1,1,1,1,1]);
+  assert.deepEqual(small.batches.map(x=>x.length),[5,1,6,6,6]);
+});
+test("multi-select unavailable on retries still respects the three-attempt limit", async () => {
+  const h = await runQueue(3, 10, false, Array(12).fill("上传失败"));
+  assert.deepEqual(h.batches.map(x=>x.length), Array(12).fill(1));
 });
 
 test("one early completion must not end a batch while other rows are pending", async () => {
@@ -579,6 +590,88 @@ test("one early completion must not end a batch while other rows are pending", a
 });
 test("a missing result at timeout does not replay a settled neighbor", async () => {
   const h = await runQueue(2, 10, true, ["导入完成", "12 KB", "导入成功"]);
-  assert.deepEqual(h.seen, ["00000.gpx", "00001.gpx", "00001.gpx"]);
+  assert.deepEqual(h.seen, ["00000.gpx", "00001.gpx"]);
+  assert.equal(h.run("rows[1].s"), "review");
   assert.equal(h.run("rows[0].why"), "网页：导入完成");
+});
+
+test("mixed results shrink across rounds, persist per file, and survive a restart mid-retry", async () => {
+  const h = harness(true);
+  // First 60 fail, next 5 succeed, last 5 are duplicates. Each retry resolves a subset.
+  const repeat = (n,s) => Array(n).fill(s);
+  h.seq.splice(0, h.seq.length,
+    ...repeat(60,"上传失败"), ...repeat(5,"导入完成"), ...repeat(5,"已上传"),
+    ...repeat(22,"导入失败"), ...repeat(28,"导入完成"), ...repeat(10,"已上传"),
+    ...repeat(11,"上传失败"), ...repeat(11,"导入成功"),
+    ...repeat(10,"导入成功"), "文件过大");
+  await h.run("scan(makeRecords(70))");
+  await h.run('$("open").onclick()');
+  h.run('$("batch").value="10"');
+  h.run(`const baseSave = storage.set;
+    storage.set = async changes => {
+      await baseSave(changes);
+      if (seen.length === 120 && Object.values(changes).some(x=>x.s === "ok")) $("stop").onclick();
+    }`);
+  await h.run('$("start").onclick()');
+  assert.deepEqual(h.batches.map(b=>b.length), [...repeat(7,10), 50]);
+  const resumed = harness(true);
+  Object.assign(resumed.db, JSON.parse(JSON.stringify(h.db)));
+  resumed.seq.splice(0, resumed.seq.length, ...h.seq);
+  await resumed.run("scan(makeRecords(70))");
+  await resumed.run('$("open").onclick()');
+  resumed.run('$("batch").value="5"');
+  await resumed.run('$("start").onclick()');
+  assert.deepEqual(resumed.batches.map(b=>b.length), [10,20,2,10,1]);
+  const names = h.seen.slice(0,70);
+  assert.deepEqual([...h.seen, ...resumed.seen],
+    [...names, ...names.slice(0,60), ...names.slice(0,22), ...names.slice(0,11)]);
+  await resumed.run("scan(makeRecords(70))");
+  assert.equal(resumed.run("rows.filter(isFailure).length"),1);
+  assert.equal(resumed.run("rows[10].s"),"failed");
+  assert.equal(resumed.run("reportRow(rows[10]).slice(4).join()"),"上传失败,上传失败,上传失败,网页拒绝文件,3");
+  assert.equal(resumed.run("reportRow(rows[50]).slice(4).join()"),"上传失败,已存在,,,1");
+  assert.equal(resumed.run("reportRow(rows[0]).slice(4).join()"),"上传失败,上传失败,上传失败,成功,3");
+  mockFolder(resumed);
+  await resumed.run('$("export").onclick()');
+  assert.equal(resumed.run("output.size"),2);
+  assert.match(await resumed.run('output.get("失败清单.csv").text()'), /00010.gpx/);
+  const count = resumed.seen.length;
+  await resumed.run('$("start").onclick()');
+  assert.equal(resumed.seen.length,count);
+});
+test("lost or conflicting replies cannot cause automatic resubmission", async () => {
+  const h = harness(true);
+  await h.run("scan(makeRecords(5))");
+  await h.run('$("open").onclick()');
+  h.run(`$("batch").value=10;
+    const send = chrome.tabs.sendMessage;
+    chrome.tabs.sendMessage = async (tab,m) => {
+      const result = await send(tab,m);
+      if (m.op !== "send" || m.files.length !== 5) return result;
+      const [a,b,c,d,e] = result.results;
+      return {results:[e,c,b,{...c,s:"retry"},a]};
+    }`);
+  h.seq.splice(0, h.seq.length,"上传失败","导入成功","导入成功","上传失败","已上传","导入完成");
+  await h.run('$("start").onclick()');
+  assert.deepEqual(h.seen.slice(5),["00000.gpx"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,review,review,dup");
+  await h.run("scan(makeRecords(5))");
+  await h.run('$("start").onclick()');
+  assert.equal(h.seen.length,6);
+  h.run("globalThis.confirm=()=>true");
+  h.seq.push("未知错误","导入成功");
+  await h.run('$("resend").onclick()');
+  assert.deepEqual(h.seen.slice(6),["00002.gpx","00003.gpx"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,review,ok,dup");
+});
+test("legacy ambiguous results are held, explicit failures use remaining attempts", async () => {
+  const h = harness(true);
+  await h.run("scan(makeRecords(4))");
+  h.run(`["网页显示完成，未确认单个文件的结果","网页报告失败","网站限流","提交结果未知"]
+    .forEach((why,i)=> db[rows[i].id]={s:"retry",why,attempts:3})`);
+  h.seq.splice(0,h.seq.length,"导入成功","上传失败");
+  await h.run('$("open").onclick()');
+  await h.run('$("start").onclick()');
+  assert.deepEqual(h.seen,["00001.gpx","00002.gpx"]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"),"review,ok,failed,review");
 });

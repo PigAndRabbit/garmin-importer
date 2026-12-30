@@ -23,8 +23,14 @@ function note(t) {
 function info(t) {
   $("state").textContent = t;
 }
-const MAX_RETRIES = 3;
-const isFailure = (row) => row.s === "failed" || row.s === "unknown";
+const RETRY_BATCHES = [50, 20, 10];
+const MAX_RETRIES = RETRY_BATCHES.length;
+const outcomes = {
+  ok: "成功", dup: "已存在", retry: "上传失败", limit: "网站限流", rejected: "网页拒绝文件",
+  review: "结果未确认", sending: "提交中断或尚未返回", failed: "失败", unknown: "结果未确认",
+};
+const canReview = row => row.s === "review" && row.attempts <= MAX_RETRIES;
+const isFailure = (row) => row.s === "failed" || row.s === "unknown" || row.s === "review";
 const pending = (row) => row.s === "new" || row.s === "retry";
 const cooldownKey = () => "cooldown:" + $("profile").value.trim();
 function showFailures() {
@@ -32,6 +38,8 @@ function showFailures() {
   $("export").disabled = busy || !files.length;
   $("export").textContent = "导出失败文件夹（" + files.length + "）";
   $("failures").hidden = !files.length;
+  $("reviewbox").hidden = !files.some(canReview);
+  $("resend").disabled = busy || $("reviewbox").hidden;
   $("failedcount").textContent = "查看失败和未确认清单（" + files.length + "）";
   $("failedlist").textContent = files.map(r => r.path + "　" + titles[r.s] + "　" + r.why).join("\n");
 }
@@ -41,7 +49,7 @@ function controls(b) {
     $(id).disabled = b;
   for (const id of ["test", "start"]) $(id).disabled = b || !rows.length;
   $("stop").disabled = !b;
-  if (b) $("export").disabled = true;
+  if (b) $("resend").disabled = $("export").disabled = true;
   else showFailures();
   $("save").disabled = b || !(rows.length + skips.length);
 }
@@ -130,6 +138,7 @@ async function scan(files) {
       s: "new",
       why: "",
       attempts: 0,
+      history: [],
       due: 0,
     });
   }
@@ -195,12 +204,20 @@ async function restoreProgress() {
         row.s = data.s;
         row.why = data.why || "";
         row.due = Number(data.due) || 0;
-        // v1.1 didn't track attempts. Allow its unresolved records three follow-ups.
+        // Older versions stored only the latest outcome. Never infer that
+        // a missing response, a batch heading or an interruption was a failure.
         row.attempts = data.attempts ?? (row.s === "new" ? 0 : 1);
+        row.history = data.history?.slice() || [];
         if (["review", "done", "rejected", "sending", "retry"].includes(row.s)) {
           row.why ||= titles[row.s];
-          row.s = row.attempts > MAX_RETRIES ? "unknown" : "retry";
+          const knownFailure = row.s === "rejected" || (row.s === "retry" &&
+            (!data.why || ["网页报告失败", "网站限流", "网页拒绝文件", "上传失败"].includes(data.why) ||
+             ["retry", "limit", "rejected"].includes(row.history[row.attempts - 1])));
+          if (knownFailure) row.s = row.attempts > MAX_RETRIES ? "failed" : "retry";
+          else row.s = row.attempts > MAX_RETRIES ? "unknown" : "review";
         }
+        if (!row.history.length && row.attempts)
+          row.history[row.attempts - 1] = row.s;
       }
     }
   }
@@ -282,11 +299,16 @@ async function stageFile(row, slot, nonce) {
 async function submitGroup(group, nonce, attempt) {
   for (let i = 0; i < group.length && !stop; i++) await stageFile(group[i], i, nonce);
   if (stop) return;
-  const previous = group.map(({ s, why, due, attempts }) => ({ s, why, due, attempts }));
+  const previous = group.map(({ s, why, due, attempts, history }) => ({ s, why, due, attempts, history }));
   const attempts = attempt + 1;
+  function record(i, result) {
+    const history = previous[i].history.slice();
+    history[attempt] = result;
+    return { attempts, history };
+  }
   await saveGroup(
     group,
-    group.map(() => ({ s: "sending", why: "提交中断，结果未知", due: 0, attempts })),
+    group.map((_, i) => ({ s: "sending", why: "提交中断，结果未知", due: 0, ...record(i, "sending") })),
   );
   if (stop) return saveGroup(group, previous);
   const files = group.map(({ name, kind, hash }) => ({ name, kind, hash }));
@@ -302,30 +324,39 @@ async function submitGroup(group, nonce, attempt) {
     extras[cooldownKey()] = cooldown;
     note("佳明限流，整队等待后自动继续");
   }
+  // Match by content, not by the order the page happened to finish in.
+  // Missing or conflicting entries must never trigger an automatic replay.
+  const byHash = new Map();
+  for (const item of reply?.results || []) {
+    if (!item?.hash) continue;
+    byHash.set(item.hash, byHash.has(item.hash) ? null : item);
+  }
   const results = group.map((row, i) => {
-    const item = reply?.results?.[i];
-    const result = item?.hash === row.hash ? item : {};
+    const result = byHash.get(row.hash) || {};
     const { s } = result;
-    if (s === "ok" || s === "dup") return { s, why: result.why || "", due: 0, attempts };
-    // Registration needs user action. Keep confirmed rows, and preserve the
-    // remaining retry budget for all unresolved members of this submission.
-    if (reply?.device) return { ...previous[i], why: "待注册设备后续传" };
+    if (s === "ok" || s === "dup")
+      return { s, why: result.why || "", due: 0, ...record(i, s) };
     const definite = ["retry", "limit", "rejected"].includes(s);
-    const why = ({
-      retry: "网页报告失败",
-      limit: "网站限流",
-      rejected: "网页拒绝文件",
-    })[s] || result.why || "提交结果未知";
+    if (!definite) {
+      if (s === "device" || s === "pause")
+        return { ...previous[i], why: result.why || reply.pause };
+      return {
+        s: attempt === MAX_RETRIES ? "unknown" : "review",
+        why: result.why || "未收到明确结果，请核对后再补传",
+        due: 0, ...record(i, "review"),
+      };
+    }
+    const why = outcomes[s];
     if (attempt === MAX_RETRIES)
-      return { s: definite ? "failed" : "unknown", why, due: 0, attempts };
+      return { s: "failed", why, due: 0, ...record(i, s) };
     const due = Math.max(cooldown, Date.now() + [10, 30, 90][attempt] * 1000);
-    return { s: "retry", why, due, attempts };
+    return { s: "retry", why, due, ...record(i, s) };
   });
   await saveGroup(group, results, extras);
   if (reply?.pause) throw Error(reply.pause);
 }
 
-async function processBatch(one) {
+async function processBatch(one, manual = false) {
   if (busy) return;
   if (tab === null) {
     info("请先打开佳明导入页并确认登录");
@@ -340,41 +371,48 @@ async function processBatch(one) {
     stop = false;
     try {
       await restoreProgress();
-      const pendingRows = rows.filter(pending);
+      const pendingRows = rows.filter(manual ? canReview : pending);
+      if (manual && pendingRows.length && !confirm(
+        "请确认所选的 " + pendingRows.length + " 个待核对文件在佳明中均不存在。继续补传？"
+      )) return;
       const selected = one ? pendingRows.slice(0, 1) : pendingRows;
       if (!selected.length) {
         info(rows.some(isFailure) ? "无待处理记录，可导出失败文件夹。" : "没有待处理的记录。");
         return;
       }
       const size = Number($("batch").value);
-      let capacity = [1, 5, 10, 25, 50].includes(size) ? size : 1;
+      const initial = [1, 5, 10, 25, 50].includes(size) ? size : 10;
+      // A manual review authorizes one new submission per checked file.
+      // If it is ambiguous again, do not re-send it in subsequent rounds.
+      const approved = new Set(manual ? selected : []);
       // Finish the first pass before retries. A slow file never blocks new records.
       for (let attempt = 0; attempt <= MAX_RETRIES && !stop; attempt++) {
-        const queue = selected.filter((r) => pending(r) && r.attempts === attempt);
+        const queue = selected.filter((r) => (pending(r) || approved.has(r)) && r.attempts === attempt);
         if (!queue.length) continue;
         if (attempt) queue.sort((a, b) => a.due - b.due);
-        const maxBatch = [capacity, Math.min(capacity, 10), Math.min(capacity, 5), 1][attempt];
+        const maxBatch = attempt ? RETRY_BATCHES[attempt - 1] : initial;
         const phase = attempt ? "重试 " + attempt + "/" + MAX_RETRIES : "首轮";
         $("progress").max = queue.length;
         $("progress").value = 0;
-        note(phase + "　" + queue.length + " 个文件");
+        note(phase + "　" + queue.length + " 个文件，每批最多 " + maxBatch + " 个");
+        let singleOnly = false;
         for (let i = 0; i < queue.length && !stop; ) {
           // Wait for the whole candidate group so staggered deadlines don't
           // turn a retry round into a stream of single-file submissions.
-          let group = nextGroup(queue, i, Math.min(capacity, maxBatch));
+          let group = nextGroup(queue, i, singleOnly ? 1 : maxBatch);
           await waitUntil(Math.max(cooldown, ...group.map(r => r.due)));
           if (stop) break;
           const ready = await prepare();
           if (stop) break;
-          if (!ready.multiple && capacity > 1) {
-            capacity = 1;
-            group = group.slice(0, 1);
+          if (!ready.multiple && !singleOnly && maxBatch > 1)
             note("网页当前未启用多选，自动改用单文件模式");
-          }
+          singleOnly = !ready.multiple;
+          if (singleOnly) group = group.slice(0, 1);
           const end = i + group.length;
           info(phase + "　" + (i + 1) + (group.length > 1 ? "–" + end : "") +
             " / " + queue.length + "　" + describe(group));
           await submitGroup(group, ready.nonce, attempt);
+          for (const row of group) approved.delete(row);
           if (stop && group.some((r) => r.attempts === attempt)) break;
           for (const row of group) note(row.name + "　" + titles[row.s] + " " + row.why);
           i = end;
@@ -384,9 +422,9 @@ async function processBatch(one) {
         }
       }
       const failed = rows.filter(isFailure).length;
-      const end = one ? "试传结束。" : "全部处理结束。";
+      const end = one ? "试传结束。" : manual ? "补传结束。" : "全部处理结束。";
       info(stop ? "已暂停，进度已保存。" : end + (failed ?
-        "共 " + failed + " 个文件重试后仍失败或未确认，可导出失败文件夹。" : "请在佳明网页核对结果。"));
+        "共 " + failed + " 个文件失败或待核对，可导出失败文件夹。" : "请在佳明网页核对结果。"));
     } catch (e) {
       info(e.message);
       note("已暂停，进度已保存。请检查导入页后续传。");
@@ -398,6 +436,7 @@ async function processBatch(one) {
 }
 $("test").onclick = () => processBatch(true);
 $("start").onclick = () => processBatch(false);
+$("resend").onclick = () => processBatch(false, true);
 
 function csv(data) {
   const quote = (v) =>
@@ -406,12 +445,13 @@ function csv(data) {
     type: "text/csv;charset=utf-8",
   });
 }
-const headers = ["文件", "状态", "说明", "SHA256", "重试次数"];
+const headers = ["文件", "状态", "说明", "SHA256", "首轮", "重试1", "重试2", "重试3", "重试次数"];
 function reportRow(r) {
-  return [r.path, titles[r.s], r.why, r.hash, Math.max(0, r.attempts - 1)];
+  const history = Array.from({ length: MAX_RETRIES + 1 }, (_, i) => outcomes[r.history[i]] || "");
+  return [r.path, titles[r.s], r.why, r.hash, ...history, Math.max(0, r.attempts - 1)];
 }
 $("save").onclick = () => {
-  const data = [headers, ...rows.map(reportRow), ...skips.map((line) => [...line, ""])];
+  const data = [headers, ...rows.map(reportRow), ...skips.map((line) => [...line, ...Array(headers.length - line.length).fill("")])];
   const a = document.createElement("a");
   a.download = "Garmin-导入结果.csv";
   a.href = URL.createObjectURL(csv(data));

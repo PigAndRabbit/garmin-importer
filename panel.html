@@ -42,16 +42,16 @@
       <section>
         <h2>2　控制导入</h2>
         <label
-          >每批最多
+          >首轮每批最多
           <select id="batch">
-            <option value="1">1 个（兼容模式）</option>
+            <option value="1">1 个</option>
             <option value="5">5 个</option>
             <option value="10" selected>10 个（推荐）</option>
             <option value="25">25 个</option>
             <option value="50">50 个</option>
           </select>
         </label>
-        <p>请确认当前佳明账号。点击即提交，首轮后最多重试 3 轮，每批上限依次为 10、5、1 个，且不超过所选批量。结果不明确时重发可能产生重复记录。</p>
+        <p>请确认当前佳明账号。点击即提交，明确失败的文件最多重试 3 轮，每批最多 50、20、10 个。成功、已存在和待核对的文件不会自动重发。</p>
         <div class="row">
           <button id="start" class="primary" disabled>一键导入 / 续传</button>
           <button id="test" disabled>先试 1 个</button>
@@ -66,6 +66,10 @@
         </div>
         <details id="failures" hidden>
           <summary id="failedcount"></summary>
+          <div id="reviewbox" hidden>
+            <p>结果不明的文件可能已入库。请先在佳明核对，仅选择确认缺失的文件后再补传。</p>
+            <button id="resend" disabled>补传所选待核对文件</button>
+          </div>
           <pre id="failedlist"></pre>
         </details>
         <pre id="log"></pre>

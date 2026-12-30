@@ -48,54 +48,75 @@ const lines = () =>
     .split(/\n/)
     .map((s) => s.trim())
     .filter(Boolean);
-// Accept a result only if the corresponding filename is isolated in a line or DOM row.
-// A page-wide message never turns every file into a success or a duplicate.
+// Match visible result rows by filename, including truncated labels with a full title.
+// A page summary or the position of a row is not evidence for an individual upload.
 function rowResults(names, delta) {
   const found = new Map();
   function inspect(text) {
-    if (!text) return;
     const matches = names.filter((n) => text.includes(n));
     if (matches.length !== 1) return;
     const name = matches[0];
-    const state = classify(text.replaceAll(name, ""));
-    if (!state) return;
+    const result = pageResult(text.replaceAll(name, ""));
+    if (!result.s) return;
     const prev = found.get(name);
-    found.set(name, prev && prev !== state ? "review" : state);
+    found.set(name, prev && prev.s !== result.s
+      ? { s: "review", why: "同一文件出现不同结果" } : result);
   }
-  delta.split("\n").forEach(inspect);
+  const labels = "[title], [aria-label], img[alt]";
+  function rowText(el) {
+    const parts = [el.innerText || ""];
+    for (const node of [el, ...el.querySelectorAll(labels)]) {
+      if (!node.getClientRects().length) continue;
+      for (const attr of ["title", "aria-label", "alt"]) {
+        const label = node.getAttribute(attr);
+        if (label && !parts[0].includes(label)) parts.push(label);
+      }
+    }
+    return parts.join("\n");
+  }
+  const selector = 'tr, [role="row"], li, [role="listitem"]';
+  for (const row of document.querySelectorAll(selector)) {
+    if (row.firstChild && row.getClientRects().length) inspect(rowText(row));
+  }
   if (found.size < names.length) {
-    const nodes = document.querySelectorAll(
-      "tr, li, [role=row], [role=listitem], [title], span, div",
-    );
+    // Some versions use divs rather than a table. Stop at the nearest result.
     const checked = new Set();
-    for (const node of nodes) {
-      if (!node.firstChild || node.childElementCount > 1) continue;
-      const label = node.getAttribute("title") || node.textContent?.trim();
-      if (!label || !names.some((n) => label.includes(n))) continue;
-      let el = node;
-      for (let i = 0; i < 5 && el && el !== document.body; i++, el = el.parentElement) {
+    for (const node of document.querySelectorAll(labels + ", span, div, td, a")) {
+      if (!node.firstChild && !node.getAttribute("title")) continue;
+      const label = [node.getAttribute("title"), node.getAttribute("aria-label"),
+        node.childElementCount <= 1 ? node.textContent : ""].join("\n");
+      if (!names.some((n) => label.includes(n) && !found.has(n))) continue;
+      for (let el = node, i = 0; el && el !== document.body && i < 6; el = el.parentElement, i++) {
         if (checked.has(el)) break;
         checked.add(el);
-        const t = el.innerText || "";
-        if (names.filter((n) => t.includes(n)).length > 1) break;
-        if (el.getClientRects().length) inspect(t);
+        if (!el.getClientRects().length) continue;
+        const text = rowText(el);
+        if (names.filter((n) => text.includes(n)).length > 1) break;
+        const count = found.size;
+        inspect(text);
+        if (count !== found.size || el.matches(selector)) break;
       }
     }
   }
-  return names.map((n) => found.get(n) || "");
+  // Only use a line when it contains a single filename and no row was matched.
+  const unmatched = names.filter(n => !found.has(n));
+  if (unmatched.length) {
+    for (const line of delta.split("\n")) {
+      if (unmatched.some(n => line.includes(n))) inspect(line);
+    }
+  }
+  return names.map(n => found.get(n) || { s: "" });
 }
 function mapped(files, states, why = "") {
   return {
-    results: files.map(({ hash }, i) => ({
-      hash,
-      s: states[i] || "review",
-      why:
-        states[i] === "done"
-          ? "网页显示完成，请在官网核对"
-          : !states[i] || states[i] === "review"
-            ? why
-            : "",
-    })),
+    results: files.map(({ hash }, i) => {
+      const result = states[i];
+      return {
+        hash,
+        s: result?.s || "review",
+        why: result?.why || (!result?.s || result.s === "review" ? why : ""),
+      };
+    }),
   };
 }
 async function submit(msg) {
@@ -129,9 +150,7 @@ async function submit(msg) {
   let clicked = false,
     seen = "",
     since = 0,
-    last = "",
-    states = [],
-    clickedAt = 0;
+    states = [];
   while (Date.now() - start < 90000 + 5000 * (files.length - 1)) {
     await sleep(250);
     if (!allowed()) return mapped(files, states, "网站跳转，请核对");
@@ -140,37 +159,34 @@ async function submit(msg) {
       .join("\n");
     const text = names.reduce((s, n) => s.replaceAll(n, ""), delta);
     const status = classify(text);
-    if (status === "pause") {
-      if (!clicked) return { aborted: "请检查登录、授权和设备状态" };
-      return {
-        ...mapped(files, states, "登录或权限异常，需核对"),
-        pause: "请检查登录、权限和已提交记录",
-      };
-    }
+    const device = "佳明要求注册设备。请先在目标账号添加并同步手表，然后续传。";
     if (!clicked) {
-      if (status === "rejected" || status === "limit" || status === "retry") {
-        if (files.length === 1) return mapped(files, [status]);
-        // A file can fail validation before the import button becomes available.
-        // Keep per-file results and split the unresolved batch on the next pass.
+      if (status === "device") return { aborted: device };
+      if (status === "pause") return { aborted: "请检查登录、授权和设备状态" };
+      if (["rejected", "limit", "retry"].includes(status)) {
         return {
-          ...mapped(files, rowResults(names, delta), "提交前网页报错"),
+          ...mapped(files, files.length === 1 ? [{ s: status }] : rowResults(names, delta), "提交前网页报错"),
           limited: status === "limit",
         };
       }
       const b = findButton();
       if (b && Date.now() - start >= 400) {
         clicked = true;
-        clickedAt = Date.now();
         b.click();
       } else if (Date.now() - start > 15000)
         return mapped(files, [], "没有找到导入按钮，请核对页面");
       continue;
     }
-    if (delta !== last || !states.length) {
-      last = delta;
-      states = files.length === 1 ? [status] : rowResults(names, delta);
-    }
-    const limited = status === "limit" || states.includes("limit");
+    // Read each poll: icon titles and accessible labels can change without innerText changing.
+    const current = rowResults(names, delta);
+    if (files.length === 1 && !current[0].s) current[0] = pageResult(text);
+    // Some pages remove earlier rows after the last file finishes.
+    states = current.map((item, i) =>
+      !item.s && ["ok", "dup"].includes(states[i]?.s) ? states[i] : item);
+    if (status === "pause" || states.some(r => r.s === "pause"))
+      return { ...mapped(files, states, "登录或权限异常，需核对"), pause: "请检查登录、权限和已提交记录" };
+    const blocked = status === "device" || states.some(r => r.s === "device");
+    const limited = status === "limit" || states.some(r => r.s === "limit");
     const complete = /import complete|导入完成|匯入完成/i.test(text);
     const signature = JSON.stringify([states, complete, delta]);
     if (signature !== seen) {
@@ -178,22 +194,19 @@ async function submit(msg) {
       since = Date.now();
     }
     if (Date.now() - since < 750) continue;
-    if (states.every(Boolean))
-      return { ...mapped(files, states, "网页提示含义不明确"), limited };
+    if (blocked) {
+      if (states.every(r => r.s) || Date.now() - since > 3000)
+        return { ...mapped(files, states), pause: device, device: true };
+      continue;
+    }
+    const inProgress = /(?:^|\n)\s*(?:uploading|importing|正在上传|正在导入|上傳中|匯入中)/i.test(text);
+    if (!inProgress && states.every(r => r.s && r.s !== "review"))
+      return { ...mapped(files, states), limited };
     if (limited && Date.now() - since > 3000)
       return { ...mapped(files, states, "网站限流，未确认文件结果"), limited };
-    if (
-      complete &&
-      Date.now() - clickedAt > 2200 &&
-      !/uploading|importing|正在上传|正在导入|上傳中|匯入中/i.test(text)
-    ) {
-      const clean = (!status || status === "ok") && !/error|failed|错误|失败|錯誤|失敗/i.test(text);
+    if (!inProgress && Date.now() - since > 2200 && (complete || states.every(r => r.s))) {
       return {
-        ...mapped(
-          files,
-          states.map((x) => x || (clean ? "done" : "review")),
-          "网页未确认单个文件的结果",
-        ),
+        ...mapped(files, states, complete ? "网页显示完成，未确认单个文件的结果" : "网页提示含义不明确"),
         limited,
       };
     }
@@ -204,7 +217,7 @@ chrome.runtime.onMessage.addListener((msg, from, reply) => {
   if (from.id !== chrome.runtime.id || from.url !== chrome.runtime.getURL("panel.html")) return;
   if (msg.op === "check") {
     const box = findBox();
-    reply({ nonce, protocol: 3, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
+    reply({ nonce, protocol: 4, multiple: !!box?.multiple, ready: allowed() && !used && !!box });
     return;
   }
   if (msg.op === "chunk") {

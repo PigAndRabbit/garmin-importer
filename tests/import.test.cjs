@@ -7,7 +7,7 @@ const { execFileSync } = require("node:child_process");
 const read = (n) => fs.readFileSync(path.join(__dirname, "..", n), "utf-8");
 const sample = execFileSync(process.env.PYTHON || "python3", [path.join(__dirname, "fixtures.py")]);
 // One isolated content-script context per navigation. Time advances without real sleeps.
-function harness(multiple = false) {
+function harness(multiple = false, renderRows = null) {
   const db = {},
     els = {},
     seen = [],
@@ -69,7 +69,13 @@ function harness(multiple = false) {
       document: {
         body,
         querySelector: () => null,
-        querySelectorAll: (q) => (q.startsWith("input") ? [box] : [btn]),
+        querySelectorAll: (q) => {
+          if (q.startsWith("input")) return [box];
+          if (q.startsWith("button")) return [btn];
+          if (renderRows && q.startsWith("tr") && box.files.length)
+            return renderRows(box.files, clock);
+          return [];
+        },
       },
       getComputedStyle: () => ({ visibility: "visible" }),
       chrome: {
@@ -261,12 +267,12 @@ test("multi-select unavailable: use one file at a time", async () => {
     [1, 1, 1, 1, 1],
   );
 });
-test("mixed results preserve confirmed outcomes and retry the rest individually", async () => {
+test("mixed results preserve confirmed outcomes and retry only unresolved files", async () => {
   const h = await runQueue(4, 10, true, [
     "成功导入", "上传失败", "This file has already been uploaded", "不支持",
     "View Activity", "文件已上传",
   ]);
-  assert.deepEqual(h.batches.map((x) => x.length), [4, 1, 1]);
+  assert.deepEqual(h.batches.map((x) => x.length), [4, 2]);
   assert.deepEqual(h.seen.slice(4), ["00001.gpx", "00003.gpx"]);
   assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,dup,dup");
   await h.run("scan(makeRecords(4))");
@@ -285,7 +291,7 @@ test("ten-file mixed completion from a real-world pattern does not stop the next
     ...Array(6).fill("导入完成"), ...Array(4).fill("文件已上传"),
     "导入成功", "文件已上传", ...Array(6).fill("查看活动"),
   ]);
-  assert.deepEqual(h.batches.map((x) => x.length), [10, 2, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(h.batches.map((x) => x.length), [10, 2, 6]);
   assert.deepEqual(h.seen.slice(12), h.seen.slice(0, 6));
   assert.equal(h.run("rows.every(r => !pending(r) && !isFailure(r))"), true);
 });
@@ -446,4 +452,73 @@ test("one click through on-disk export after rescan, including same-name sources
   assert.match(report, /重试失败/);
   assert.match(report, /重试后仍未确认/);
   assert.doesNotMatch(report, /已存在/);
+});
+
+test("successful uploads and existing files have different evidence, never replay either", async () => {
+  const h = await runQueue(9, 10, true, [
+    "您的文件已成功导入。", "您的活动已成功上传。", "您的上传已成功。",
+    "已上传", "已上传过", "文件已上傳", "您的檔案已成功匯入。",
+    "Your upload was successful.", "This activity has already been imported.",
+  ]);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,ok,ok,dup,dup,dup,ok,ok,dup");
+  assert.equal(h.batches.length, 1);
+  await h.run("scan(makeRecords(9))");
+  assert.match(h.run("reportRow(rows[0])[2]"), /成功导入/);
+  assert.match(h.run("reportRow(rows[3])[2]"), /已上传/);
+  assert.match(h.run('$("log").textContent'), /成功上传/);
+  for (const t of ["未成功导入", "Not successfully imported", "Your upload was unsuccessful",
+    "上传未成功", "上传中", "已上传 1/10", "已上传，但导入失败", "导入完成", "Import Complete"]) {
+    assert.ok(!["dup","ok"].includes(h.run("classify(" + JSON.stringify(t) + ")")), t);
+  }
+});
+
+test("resolve reordered, truncated table labels and delayed status icons without guessing by position", async () => {
+  const attr = (key, value) => ({
+    getAttribute: k => k === key ? value : "", getClientRects: () => [1],
+  });
+  function row(name, status) {
+    return {
+      firstChild: true, innerText: "000…\n21 KB", getAttribute: () => "", getClientRects: () => [1],
+      querySelectorAll: () => [attr("title", name), attr("aria-label", status)],
+    };
+  }
+  const h = harness(true, ([a,b], clock) => [
+    row(b.name, "已上传"), row(a.name, clock < 2000 ? "" : "您的文件已成功导入"),
+  ]);
+  h.seq.splice(0, h.seq.length, "导入完成", "导入完成");
+  await h.run("scan(makeRecords(2))");
+  await h.run('$("open").onclick()');
+  h.run('$("batch").value="10"');
+  await h.run('$("start").onclick()');
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,dup");
+  assert.equal(h.batches.length, 1);
+});
+test("a device registration prompt saves confirmed rows and preserves the retry budget", async () => {
+  const h = await runQueue(3, 10, true, [
+    "您的活动已成功上传。", "抱歉，您的上传失败。 注册您的设备，然后重试。", "已上传",
+  ]);
+  assert.match(h.run('$("state").textContent'), /注册设备/);
+  assert.equal(h.run("rows.map(r=>r.s).join()"), "ok,new,dup");
+  assert.equal(h.run("rows[1].attempts"), 0);
+  assert.equal(h.batches.length, 1);
+  await h.run("scan(makeRecords(3))");
+  await h.run('$("start").onclick()');
+  assert.deepEqual(h.batches[1], ["00001.gpx"]);
+  assert.equal(h.run("rows[1].attempts"), 1);
+});
+test("registration on last retry pauses instead of exhausting the file", async () => {
+  const h = await runQueue(1, 1, true, [
+    "上传失败","上传失败","上传失败","Sorry, your upload failed. Register your device, and try again.",
+  ]);
+  assert.equal(h.run("rows[0].attempts"), 3);
+  assert.equal(h.run("rows[0].s"), "retry");
+  await h.run('$("start").onclick()');
+  assert.equal(h.run("rows[0].s"), "ok");
+});
+test("retry batch limits fall to 10, 5 and 1, with the user limit always respected", async () => {
+  const h = await runQueue(25, 25, true, Array(100).fill("上传失败"));
+  assert.deepEqual(h.batches.map(x=>x.length), [25, 10,10,5, 5,5,5,5,5, ...Array(25).fill(1)]);
+  assert.equal(h.run("rows.every(r=>r.s==='failed' && r.attempts===4)"),true);
+  const small = await runQueue(6,5,true,Array(24).fill("上传失败"));
+  assert.deepEqual(small.batches.map(x=>x.length),[5,1,5,1,5,1,1,1,1,1,1,1]);
 });

@@ -218,7 +218,7 @@ async function prepare() {
     const x = await message({ op: "check" }).catch(() => null);
     if (x?.ready && x.nonce !== old) {
       old = x.nonce;
-      if (x.protocol !== 3) throw Error("扩展已更新，请重新打开佳明导入页");
+      if (x.protocol !== 4) throw Error("扩展已更新，请重新打开佳明导入页");
       return x;
     }
     await sleep(300);
@@ -249,8 +249,6 @@ function nextGroup(queue, start, capacity) {
       group.length &&
       (r.kind !== group[0].kind ||
         total + r.size > 16 * 1024 ** 2 ||
-        r.s === "retry" ||
-        r.due > Date.now() ||
         group.some(
           (x) =>
             x.name.toLowerCase().includes(r.name.toLowerCase()) ||
@@ -260,7 +258,6 @@ function nextGroup(queue, start, capacity) {
       break;
     group.push(r);
     total += r.size;
-    if (r.s === "retry") break;
   }
   return group;
 }
@@ -309,7 +306,10 @@ async function submitGroup(group, nonce, attempt) {
     const item = reply?.results?.[i];
     const result = item?.hash === row.hash ? item : {};
     const { s } = result;
-    if (s === "ok" || s === "dup") return { s, why: "", due: 0, attempts };
+    if (s === "ok" || s === "dup") return { s, why: result.why || "", due: 0, attempts };
+    // Registration needs user action. Keep confirmed rows, and preserve the
+    // remaining retry budget for all unresolved members of this submission.
+    if (reply?.device) return { ...previous[i], why: "待注册设备后续传" };
     const definite = ["retry", "limit", "rejected"].includes(s);
     const why = ({
       retry: "网页报告失败",
@@ -353,20 +353,24 @@ async function processBatch(one) {
         const queue = selected.filter((r) => pending(r) && r.attempts === attempt);
         if (!queue.length) continue;
         if (attempt) queue.sort((a, b) => a.due - b.due);
+        const maxBatch = [capacity, Math.min(capacity, 10), Math.min(capacity, 5), 1][attempt];
         const phase = attempt ? "重试 " + attempt + "/" + MAX_RETRIES : "首轮";
         $("progress").max = queue.length;
         $("progress").value = 0;
         note(phase + "　" + queue.length + " 个文件");
         for (let i = 0; i < queue.length && !stop; ) {
-          await waitUntil(Math.max(cooldown, queue[i].due));
+          // Wait for the whole candidate group so staggered deadlines don't
+          // turn a retry round into a stream of single-file submissions.
+          let group = nextGroup(queue, i, Math.min(capacity, maxBatch));
+          await waitUntil(Math.max(cooldown, ...group.map(r => r.due)));
           if (stop) break;
           const ready = await prepare();
           if (stop) break;
           if (!ready.multiple && capacity > 1) {
             capacity = 1;
+            group = group.slice(0, 1);
             note("网页当前未启用多选，自动改用单文件模式");
           }
-          const group = nextGroup(queue, i, attempt ? 1 : capacity);
           const end = i + group.length;
           info(phase + "　" + (i + 1) + (group.length > 1 ? "–" + end : "") +
             " / " + queue.length + "　" + describe(group));

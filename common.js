@@ -54,40 +54,39 @@ function kindOf(b) {
   }
   return "unknown";
 }
+// Only keep short matched phrases in local progress, never the page or account details.
+function pageResult(input) {
+  const t = input.replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, "$1")
+    .replace(/[ \t\u00a0]+/g, " ").trim();
+  if (/register (?:your|the) device|[注註][册冊](?:您|你)?的?(?:设备|裝置|装置|設備)/i.test(t))
+    return { s: "device", why: "佳明要求注册设备" };
+  if (/verification required|please sign in|log in again|verify you are human|consent required|wellness device is not active|验证码|重新登[录入]|請重新登入|access denied|没有权限|未激活/i.test(t))
+    return { s: "pause" };
+  if (/too many requests|rate limit|请求过于频繁|请求过多|過於頻繁/i.test(t))
+    return { s: "limit" };
+
+  // A fresh success can contain “文件已成功上传”. Require a duplicate marker.
+  const duplicate = t.match(/already (?:been )?(?:uploaded|imported|exists)|duplicate (?:file|activity|upload)|已(?:經|经)?存在|已(?:經|经)?(?:成功)?(?:上传过|上傳過|导入过|匯入過)|重复活动|重複活動|重复上传|重複上傳/i);
+  const negative = /(?:未能?|没有|沒有|无法|無法|不能|不)(?:被)?成功|(?:上传|导入|上傳|匯入)(?:未|不|没有|沒有)成功|未(?:上传|导入|上傳|匯入)|\b(?:not|never|couldn't|wasn't|was not)\s+(?:been\s+)?(?:successful(?:ly)?|imported|uploaded|already|registered|found)|\bunsuccessful(?:ly)?\b/i.test(t);
+  if (negative) return { s: "review", why: "网页提示未成功" };
+  if (duplicate) return { s: "dup", why: "网页：" + duplicate[0] };
+
+  if (/unsupported|not supported|don.t support|corrupt|invalid (file|fit|format)|too large|不支持|不支援|文件过大|格式错误|损坏|損毀/i.test(t))
+    return { s: "rejected" };
+  if (/error occurred with your upload|error (uploading|importing)|upload failed|import failed|failed to (upload|import)|please try again|上传失败|导入失败|匯入失敗|上傳失敗|请重试|請重試|上传.{0,10}错误|导入.{0,10}错误/i.test(t))
+    return { s: "retry" };
+  if (/error|failed|錯誤|错误|失败|失敗/i.test(t)) return { s: "review" };
+
+  // “已上传” alone is an existing file on this page. Keep it lower priority
+  // than explicit errors and avoid progress counters such as “已上传 1/10”.
+  const existing = t.match(/已(?:經|经)?(?:上传|上傳|导入|匯入)(?!(?:已)?成功|中|\s*\d)/);
+  if (existing) return { s: "dup", why: "网页：" + existing[0] };
+  const success = t.match(/successfully\s+(?:imported|uploaded)|(?:imported|uploaded)\s+successfully|(?:import|upload)\s+(?:(?:was|is|has been)\s+)?successful\b|view (?:your )?activity\b|查看活动|檢視活動|(?:导入|上传|匯入|上傳)(?:已(?:经|經)?)?成功|成功(?:地)?(?:导入|上传|匯入|上傳)/i);
+  return success ? { s: "ok", why: "网页：" + success[0].replace(/\s+/g, " ") } : { s: "" };
+}
 function classify(t) {
-  if (
-    /verification required|please sign in|log in again|verify you are human|consent required|wellness device is not active|验证码|重新登[录入]|請重新登入|access denied|没有权限|未激活/i.test(
-      t,
-    )
-  )
-    return "pause";
-  if (/too many requests|rate limit|请求过于频繁|请求过多|過於頻繁/i.test(t)) return "limit";
-  if (
-    /(?:^|\n)\s*已存在[。！!]?\s*(?:$|\n)|already (?:been )?(?:uploaded|imported|exists)|duplicate (file|activity|upload)|(?:文件|活動|檔案|活动).{0,12}已.{0,5}(上传|导入|上傳|匯入|存在)|已(?:經|经)?(?:上传过|上傳過|导入过|匯入過)|重复活动|重複活動/i.test(
-      t,
-    )
-  )
-    return "dup";
-  if (
-    /unsupported|not supported|don.t support|corrupt|invalid (file|fit|format)|too large|不支持|不支援|文件过大|格式错误|损坏|損毀/i.test(
-      t,
-    )
-  )
-    return "rejected";
-  if (
-    /error occurred with your upload|error (uploading|importing)|upload failed|import failed|failed to (upload|import)|please try again|上传失败|导入失败|匯入失敗|上傳失敗|请重试|請重試|上传.{0,10}错误|导入.{0,10}错误/i.test(
-      t,
-    )
-  )
-    return "retry";
-  if (/error|failed|錯誤|错误|失败|失敗/i.test(t)) return "review";
-  if (
-    /successfully (imported|uploaded)|(imported|uploaded) successfully|(?:import|upload) successful|view (your )?activity\b|查看活动|檢視活動|(?:导入|上传|匯入|上傳)成功|成功(?:导入|上传|匯入|上傳)/i.test(
-      t,
-    )
-  )
-    return "ok";
-  return "";
+  return pageResult(t).s;
 }
 async function fingerprint(file) {
   let x = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());

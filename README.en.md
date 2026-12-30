@@ -22,7 +22,7 @@ You can use the extension without Python, Node.js or an API key. The controls ar
 1. Click **打开佳明导入页** (Open Garmin). Sign in if needed, check the destination account, and return to the extension. Keep both tabs open.
 2. Leave **全部可识别记录** (All recognized records) selected. Click **选择 ZIP 或记录文件** and select the **data ZIP from Garmin**. You can also choose an extracted folder with **选择文件夹**. The scan includes subfolders.
 3. Check the count and destination account. Click **一键导入 / 续传** (Import or resume) to start immediately. There is no second confirmation. **先试 1 个** (Try one) is optional and also includes retries.
-4. You can use other tabs. Keep the computer awake and leave the dedicated tab alone. After the first pass the extension retries outstanding files individually. **An unconfirmed record may already be in Garmin. Retrying could create duplicates.**
+4. You can use other tabs. Keep the computer awake and leave the dedicated tab alone. After the first pass the extension retries outstanding files in smaller batches. **An unconfirmed record may already be in Garmin. Retrying could create duplicates.**
 5. Expand **查看失败和未确认清单** to inspect remaining files. Click **导出失败文件夹** (Export failures) and choose a destination. For a full report including skipped files, click **导出全部 CSV** (Export all results).
 
 ### Resume or upgrade
@@ -38,7 +38,7 @@ The default is **10 files per submission**. Choose 1, 5, 10, 25 or 50. Only one 
 
 - For many small files, try 25. If the page lacks multi-select support, the extension switches to individual uploads. Choose 1 for easier troubleshooting when Garmin only shows a batch summary.
 - The extension separates record categories and splits batches when filenames could be confused or the combined size would exceed 16 MiB. A larger individual file can still be sent on its own.
-- Retries always run one file at a time to isolate ambiguous batch results. **暂停** (Pause) lets a submitted batch finish.
+- The three retry rounds cap each submission at **10, 5 and 1** files respectively, never exceeding your selected batch size. **暂停** (Pause) lets a submitted batch finish.
 
 In an offline test with 100 small, uniquely named records of the same type, individual mode made 100 form submissions, the default made 10 and batches of 25 made 4. Actual elapsed time depends on your connection, Garmin’s processing time and rate limits.
 
@@ -63,6 +63,10 @@ Stored and Deflate ZIPs are supported up to four levels deep. Limits are 16 GiB 
 | 等待重试 | Failures, rejections, timeouts, interruptions and generic completion notices enter the next round. Up to three retries follow the initial attempt, with minimum delays of 10, 30 and 90 seconds. |
 | 重试失败 | The final attempt returned an explicit error or rejection. The file appears in the failure list. |
 | 重试后仍未确认 | The final result is uncertain. The same list includes these files. Check Garmin before uploading them again. |
+
+The extension matches filenames to page rows, including full names in tooltips, and uses regular expressions on visible messages and icon labels. **已上传** means the record already exists. **已成功上传** and **导入成功** indicate a new success. Both outcomes skip retries. The log and CSV include the matched phrase. A batch completion notice alone cannot confirm individual files. The extension does not inspect server responses or independently verify that Garmin stored the data.
+
+A device registration prompt pauses processing. Confirmed outcomes are saved and unresolved files keep their retry budget. Add and sync the device in the destination account, then resume. Upgrading preserves previously recorded outcomes.
 
 Rate limits put the entire queue on a timer and processing resumes automatically. If a login, verification or permissions issue occurs, the dedicated tab closes or the import field cannot be found, resolve the issue and open a fresh Garmin tab from the extension before resuming.
 
